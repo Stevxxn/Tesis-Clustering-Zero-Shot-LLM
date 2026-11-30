@@ -71,14 +71,14 @@ Sample documents:
     return prompt
 
 def parsear_prototipos(texto_resp, k):
-    """Extrae y valida exactamente k descripciones, incluso si el JSON se truncó al final."""
+    """Extrae y valida estrictamente k descripciones generadas 100% por el LLM."""
     prototipos = []
     try:
         match = re.search(r"\{.*\}", texto_resp, re.DOTALL)
         contenido = json.loads(match.group(0) if match else texto_resp)
         prototipos = contenido.get("prototypes", [])
     except Exception:
-        # Rescate elemento por elemento si el JSON quedó incompleto por límite de longitud
+        # Rescate de objetos completos si hubo algún carácter extra fuera del JSON
         objetos = re.findall(r'\{[^{}]*"description"\s*:\s*"[^"]*"[^{}]*\}', texto_resp, re.DOTALL)
         for obj_str in objetos:
             try:
@@ -86,11 +86,20 @@ def parsear_prototipos(texto_resp, k):
             except Exception:
                 continue
 
-    descripciones = [p["description"] for p in prototipos if "description" in p][:k]
-    while len(descripciones) < k:
-        descripciones.append(f"General topic cluster {len(descripciones)}")
+    # Filtrar solo descripciones válidas y no vacías generadas por el LLM
+    prototipos_validos = [
+        p for p in prototipos
+        if isinstance(p, dict) and p.get("description", "").strip()
+    ]
+    descripciones = [p["description"].strip() for p in prototipos_validos][:k]
 
-    return descripciones, prototipos
+    # Exigir el 100% de los k prototipos reales; si faltan, forzar reintento al LLM
+    if len(descripciones) < k:
+        raise ValueError(
+            f"El LLM solo generó {len(descripciones)}/{k} prototipos completos. Reintentando..."
+        )
+
+    return descripciones, prototipos_validos[:k]
 
 def consultar_qwen_groq(client_groq, prompt, k, max_reintentos=3):
     """Consulta a Qwen en Groq respetando su límite de 1000 tokens de salida."""
