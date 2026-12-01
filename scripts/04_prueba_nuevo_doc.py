@@ -1,27 +1,384 @@
-import numpy as np
-from sentence_transformers import SentenceTransformer
-from sklearn.metrics.pairwise import cosine_distances
+"""
+scripts/04_analisis_y_pruebas.py
+================================
+Módulo 4: Análisis de la Matriz de Costos, Inferencia Zero-Shot en tiempo real
+y generación de resúmenes estadísticos (Media ± Desviación Estándar) y gráficas
+multi-semilla para el documento de tesis.
+"""
 import json
+import sys
+from pathlib import Path
+import numpy as np
 
-# 1. Cargar los artefactos precalculados de la Fase 2
-embeddings_prototipos = np.load('embeddings_prototipos.npy')
-with open('nombres_temas.json', 'r') as f:
-    nombres_temas = json.load(f)
+# Añadir la raíz del proyecto al path de Python para encontrar algoritmos_llm/
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
 
-# 2. Cargar el modelo (debe ser el mismo usado en el paso 1 y 2)
-modelo_sbert = SentenceTransformer('all-MiniLM-L6-v2')
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.spatial.distance import cdist
+from sentence_transformers import SentenceTransformer
 
-# 3. Recibir el documento nuevo
-nuevo_documento = "Apple announces a new revolutionary silicon chip with 16 cores for faster computing."
+from algoritmos_llm.llm_greedy_km import _greedy_constrained_assignment, run_llm_greedy_km
+from algoritmos_llm.llm_km_milp import run_llm_km_milp
 
-# 4. Procesar y comparar
-embedding_nuevo = modelo_sbert.encode([nuevo_documento])
-distancias = cosine_distances(embedding_nuevo, embeddings_prototipos)
+CARPETA_DATOS = ROOT_DIR / "datos_tesis"
+CARPETA_RESULTADOS = ROOT_DIR / "resultados"
+SEMILLA_BASE_INSPECCION = 42
 
-# 5. Asignar al clúster con menor costo (menor distancia)
-indice_ganador = np.argmin(distancias)
-tema_asignado = nombres_temas[indice_ganador]
-costo_asignacion = distancias[0][indice_ganador]
 
-print(f"Documento nuevo: '{nuevo_documento}'")
-print(f"Asignación Zero-Shot: Clúster '{tema_asignado}' (Costo: {costo_asignacion:.4f})")
+def inspeccionar_matriz_costos(
+    dataset_name: str = "ag_news_500",
+    llm: str = "qwen",
+    semilla: int = SEMILLA_BASE_INSPECCION,
+):
+    """
+    Analiza la matriz de costos inicial C^(0) (n x k) antes y después de aplicar
+    las restricciones de cardinalidad para una semilla de referencia.
+    """
+    print(f"\n============================================================")
+    print(f"1. AUDITORÍA DE MATRIZ DE COSTOS: {dataset_name} ({llm.upper()} | Semilla {semilla})")
+    print(f"============================================================")
+
+    x_mat = np.load(CARPETA_DATOS / "embeddings" / f"embeddings_{dataset_name}.npy")
+    y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
+    prototipos = np.load(
+        CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.npy"
+    )
+
+    _, y_true_0 = np.unique(y_raw, return_inverse=True)
+    y_true = y_true_0 + 1
+    k = len(np.unique(y_true))
+    cupos = np.bincount(y_true)[1:]
+
+    # Normalización L2 estricta (esférica)
+    x_norm = x_mat / (np.linalg.norm(x_mat, axis=1, keepdims=True) + 1e-12)
+    p_norm = prototipos / (np.linalg.norm(prototipos, axis=1, keepdims=True) + 1e-12)
+
+    # Cálculo de la matriz de costos C^(0) (n x k)
+    C = cdist(x_norm, p_norm, metric="cosine")
+    print(f"[*] Dimensiones de la Matriz de Costos C^(0): {C.shape} (Documentos x Prototipos)")
+
+    # Diagnóstico 1: Preferencia natural sin restricciones (argmin por fila)
+    pref_natural = np.argmin(C, axis=1) + 1
+    conteo_natural = np.bincount(pref_natural, minlength=k + 1)[1:]
+    print(f"[*] Distribución natural (sin cupos):   {conteo_natural.tolist()}")
+    print(f"[*] Distribución objetivo (con cupos):  {cupos.tolist()}")
+
+    # Diagnóstico 2: Costo ideal vs. Costo tras aplicar restricción de tamaño
+    costo_ideal = float(np.sum(np.min(C, axis=1)))
+    asignacion_restringida = _greedy_constrained_assignment(C, cupos)
+    costo_restringido = float(sum(C[i, asignacion_restringida[i] - 1] for i in range(len(C))))
+    incremento_pct = ((costo_restringido - costo_ideal) / costo_ideal) * 100
+
+    print(f"[*] Costo total mínimo ideal (sin cupos): {costo_ideal:.2f}")
+    print(f"[*] Costo total tras restricción tamaño:  {costo_restringido:.2f} (+{incremento_pct:.2f}% de ajuste por balanceo)")
+
+    df_muestra = pd.DataFrame(
+        C[:5],
+        columns=[f"Prototipo_{j}" for j in range(k)],
+        index=[f"Doc_{i}" for i in range(5)],
+    )
+    df_muestra["Asignado_Restringido"] = asignacion_restringida[:5]
+    print("\n[*] Muestra de las primeras 5 filas de C^(0):")
+    print(df_muestra.round(4))
+
+
+def probar_documentos_nuevos(
+    dataset_name: str = "ag_news_500",
+    llm: str = "qwen",
+    semilla: int = SEMILLA_BASE_INSPECCION,
+):
+    """
+    Prueba de inferencia Zero-Shot sobre textos nuevos no vistos, proyectándolos
+    contra los prototipos descubiertos por el LLM.
+    """
+    print(f"\n============================================================")
+    print(f"2. PRUEBA DE INFERENCIA ZERO-SHOT ({dataset_name} - {llm.upper()} | Semilla {semilla})")
+    print(f"============================================================")
+
+    carpeta_proto = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}"
+    proto_npy = carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy"
+    proto_json = carpeta_proto / f"prototipos_{llm}_{dataset_name}.json"
+
+    if not proto_json.exists():
+        print(f"[!] No se encontró {proto_json} para leer los nombres de temas.")
+        return
+
+    prototipos = np.load(proto_npy)
+    with open(proto_json, "r", encoding="utf-8") as f:
+        info_temas = json.load(f)
+
+    nombres_temas = [item.get("theme_name", f"Tema {i}") for i, item in enumerate(info_temas)]
+    modelo_sbert = SentenceTransformer("all-MiniLM-L6-v2")
+
+    textos_prueba = [
+        "NASA launches a new deep space telescope to study distant exoplanets and galaxies.",
+        "The central bank announced an unexpected interest rate cut amid inflation concerns.",
+        "Real Madrid secured a dramatic victory in the Champions League final last night.",
+        "United Nations leaders met in Geneva to negotiate a new international climate treaty.",
+    ]
+
+    emb_nuevos = modelo_sbert.encode(textos_prueba)
+    matriz_costos_nuevos = cdist(emb_nuevos, prototipos, metric="cosine")
+
+    for idx, texto in enumerate(textos_prueba):
+        fila_costos = matriz_costos_nuevos[idx]
+        ganador = int(np.argmin(fila_costos))
+        print(f"\nTexto: '{texto}'")
+        print(f"  -> Categoría descubierta: [{nombres_temas[ganador]}] (Costo coseno: {fila_costos[ganador]:.4f})")
+
+
+def _graficar_subconjunto_ari(
+    df: pd.DataFrame,
+    datasets_lista: list,
+    metodos: list,
+    colores: list,
+    titulo: str,
+    nombre_archivo: str,
+    ylim_max: float = None,
+    mostrar_valores: bool = False,
+):
+    """Genera gráfica de barras agrupadas con media y desviación estándar entre semillas."""
+    df_sub = df[(df["Dataset"].isin(datasets_lista)) & (df["Algoritmo"].isin(metodos))]
+
+    pivote_mean = (
+        df_sub.groupby(["Dataset", "Algoritmo"])["ARI"]
+        .mean()
+        .unstack("Algoritmo")
+        .reindex(index=datasets_lista, columns=metodos)
+    )
+    pivote_std = (
+        df_sub.groupby(["Dataset", "Algoritmo"])["ARI"]
+        .std()
+        .fillna(0.0)
+        .unstack("Algoritmo")
+        .reindex(index=datasets_lista, columns=metodos)
+    )
+
+    x = np.arange(len(datasets_lista))
+    ancho = 0.8 / len(metodos)
+
+    fig, ax = plt.subplots(figsize=(11 if len(datasets_lista) > 1 else 8.8, 5), dpi=300)
+
+    for i, (metodo, color) in enumerate(zip(metodos, colores)):
+        if metodo not in pivote_mean.columns:
+            continue
+        desplazamiento = (i - len(metodos) / 2 + 0.5) * ancho
+        valores = pivote_mean[metodo].values
+        errores = pivote_std[metodo].values
+
+        barras = ax.bar(
+            x + desplazamiento,
+            valores,
+            yerr=errores,
+            capsize=2.5,
+            error_kw={"elinewidth": 1, "ecolor": "#334155"},
+            width=ancho,
+            label=metodo,
+            color=color,
+        )
+
+        if mostrar_valores:
+            for barra, err in zip(barras, errores):
+                h = barra.get_height()
+                if not np.isnan(h):
+                    ax.annotate(
+                        f"{h:.4f}",
+                        xy=(barra.get_x() + barra.get_width() / 2, h + err),
+                        xytext=(0, 4),
+                        textcoords="offset points",
+                        ha="center",
+                        va="bottom",
+                        fontsize=7.5,
+                        fontweight="bold",
+                    )
+
+    ax.set_title(titulo, fontsize=12, fontweight="bold", pad=12)
+    ax.set_ylabel("Adjusted Rand Index (ARI)", fontsize=11)
+    ax.set_xlabel("Dataset", fontsize=11)
+    ax.set_xticks(x)
+    ax.set_xticklabels(
+        datasets_lista,
+        rotation=15 if len(datasets_lista) > 1 else 0,
+        ha="right" if len(datasets_lista) > 1 else "center",
+    )
+    if ylim_max:
+        ax.set_ylim(0, ylim_max)
+    ax.grid(axis="y", linestyle="--", alpha=0.5)
+    ax.set_axisbelow(True)
+    ax.legend(title="Algoritmo", bbox_to_anchor=(1.02, 1), loc="upper left", frameon=True)
+
+    plt.tight_layout()
+    img_out = CARPETA_RESULTADOS / nombre_archivo
+    plt.savefig(img_out, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"[★] Gráfica multi-semilla guardada en alta resolución en: {img_out}")
+
+
+def generar_resumen_y_grafica():
+    """
+    Lee el CSV consolidado multi-semilla del Módulo 3, calcula Media y Desviación Estándar
+    por algoritmo y genera las tablas y gráficas separadas por escala para la tesis.
+    """
+    csv_path = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
+    if not csv_path.exists():
+        print(f"\n[!] Ejecuta primero scripts/03_correr_experimentos.py para generar {csv_path}")
+        return
+
+    print(f"\n============================================================")
+    print(f"3. RESUMEN GLOBAL MULTI-SEMILLA PARA TESIS (5 DATASETS x 5 SEMILLAS)")
+    print(f"============================================================")
+
+    df = pd.read_csv(csv_path)
+    metricas_cols = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
+
+    # Tabla numérica de promedios globales
+    resumen_mean = (
+        df.groupby(["Nivel", "Algoritmo"])[metricas_cols]
+        .mean()
+        .round(4)
+        .sort_values(by="ARI", ascending=False)
+    )
+    resumen_std = (
+        df.groupby(["Nivel", "Algoritmo"])[metricas_cols]
+        .std()
+        .fillna(0.0)
+        .round(4)
+        .reindex(resumen_mean.index)
+    )
+
+    print(resumen_mean)
+    resumen_mean.to_csv(CARPETA_RESULTADOS / "tabla_promedios_tesis.csv")
+
+    # Tabla formateada "Media ± Desviación" lista para el artículo científico
+    tabla_paper = pd.DataFrame(index=resumen_mean.index)
+    for col in metricas_cols:
+        tabla_paper[col] = [
+            f"{m:.4f} ± {s:.4f}" for m, s in zip(resumen_mean[col], resumen_std[col])
+        ]
+    tabla_paper.to_csv(CARPETA_RESULTADOS / "tabla_paper_mean_std.csv", encoding="utf-8-sig")
+    print(f"\n[★] Tabla académica (Media ± Std) guardada en: {CARPETA_RESULTADOS / 'tabla_paper_mean_std.csv'}")
+
+    metodos_clave = [
+        "CSCLP",
+        "K-Means++ (Sin Restric.)",
+        "KM-MILP",
+        "LLM-Greedy-KM (GEMMA)",
+        "LLM-Greedy-KM (QWEN)",
+        "LLM-KM-MILP (GEMMA)",
+        "LLM-KM-MILP (QWEN)",
+    ]
+    colores_clave = ["#1f77b4", "#ff7f0e", "#2ca02c", "#17becf", "#d62728", "#9467bd", "#8c564b"]
+
+    print("")
+    # Gráfica 1: Exclusiva para ag_news_500
+    _graficar_subconjunto_ari(
+        df=df,
+        datasets_lista=["ag_news_500"],
+        metodos=metodos_clave,
+        colores=colores_clave,
+        titulo="Comparativa de ARI en AG News (Media ± Std en 5 Semillas)",
+        nombre_archivo="comparativa_ari_ag_news.png",
+        ylim_max=0.74,
+        mostrar_valores=True,
+    )
+
+    # Gráfica 2: Los otros 4 datasets con escala ampliada
+    _graficar_subconjunto_ari(
+        df=df,
+        datasets_lista=["emotion_500", "multiclass_sentiment_500", "sst5_500", "yahoo_answers_500"],
+        metodos=metodos_clave,
+        colores=colores_clave,
+        titulo="Comparativa de ARI en Datasets Subjetivos y Multiclase (Media ± Std en 5 Semillas)",
+        nombre_archivo="comparativa_ari_otros_datasets.png",
+        ylim_max=0.35,
+        mostrar_valores=False,
+    )
+
+
+def exportar_asignacion_documentos(
+    dataset_name: str = "ag_news_500",
+    llm: str = "qwen",
+    metodo: str = "milp",
+    semilla: int = SEMILLA_BASE_INSPECCION,
+    mostrar_primeros: int = 15,
+):
+    """
+    Ejecuta la asignación final y muestra/exporta exactamente a qué clúster
+    ingresó cada documento (Doc_1 -> Clúster X).
+    """
+    print(f"\n============================================================")
+    print(f"4. DETALLE DE ASIGNACIÓN POR DOCUMENTO: {dataset_name} ({llm.upper()} - {metodo.upper()} | Semilla {semilla})")
+    print(f"============================================================")
+
+    carpeta_proto = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}"
+    x_mat = np.load(CARPETA_DATOS / "embeddings" / f"embeddings_{dataset_name}.npy")
+    y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
+    prototipos = np.load(carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy")
+
+    proto_json = carpeta_proto / f"prototipos_{llm}_{dataset_name}.json"
+    nombres_temas = {}
+    if proto_json.exists():
+        with open(proto_json, "r", encoding="utf-8") as f:
+            info_temas = json.load(f)
+        for idx, item in enumerate(info_temas):
+            nombres_temas[idx + 1] = item.get("theme_name", f"Clúster {idx + 1}")
+
+    _, y_true_0 = np.unique(y_raw, return_inverse=True)
+    y_true = y_true_0 + 1
+    cupos = np.bincount(y_true)[1:]
+
+    if metodo == "milp":
+        res = run_llm_km_milp(x_mat, y_true, prototipos, cupos, time_limit=60.0)
+    else:
+        res = run_llm_greedy_km(x_mat, y_true, prototipos, cupos)
+
+    asignaciones = res["y_predict"]
+
+    filas = []
+    for i, cluster_id in enumerate(asignaciones):
+        filas.append({
+            "Documento": f"Doc_{i + 1}",
+            "Indice_0": i,
+            "Cluster_Asignado": int(cluster_id),
+            "Nombre_Tema_LLM": nombres_temas.get(int(cluster_id), f"Clúster {cluster_id}"),
+            "Clase_Real_Dataset": int(y_true[i]),
+        })
+
+    df_asignaciones = pd.DataFrame(filas)
+
+    print(f"[*] Mostrando los primeros {mostrar_primeros} documentos de {len(df_asignaciones)}:\n")
+    for _, row in df_asignaciones.head(mostrar_primeros).iterrows():
+        print(f"  {row['Documento']:<8} -> Clúster {row['Cluster_Asignado']} ({row['Nombre_Tema_LLM']})")
+
+    out_csv = CARPETA_RESULTADOS / f"asignaciones_{dataset_name}_{llm}_{metodo}_s{semilla}.csv"
+    df_asignaciones.to_csv(out_csv, index=False, encoding="utf-8-sig")
+    print(f"\n[★] Listado completo de los {len(df_asignaciones)} documentos guardado en:\n    {out_csv}")
+
+
+def main():
+    inspeccionar_matriz_costos(dataset_name="ag_news_500", llm="qwen", semilla=42)
+    probar_documentos_nuevos(dataset_name="ag_news_500", llm="qwen", semilla=42)
+    generar_resumen_y_grafica()
+
+    # Exportar asignaciones con MILP y con Greedy para comparar ambos
+    exportar_asignacion_documentos(
+        dataset_name="ag_news_500",
+        llm="qwen",
+        metodo="milp",
+        semilla=42,
+        mostrar_primeros=15,
+    )
+    exportar_asignacion_documentos(
+        dataset_name="ag_news_500",
+        llm="qwen",
+        metodo="greedy",
+        semilla=42,
+        mostrar_primeros=15,
+    )
+
+
+if __name__ == "__main__":
+    main()
