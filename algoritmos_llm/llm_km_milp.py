@@ -14,6 +14,10 @@ from scipy.spatial.distance import pdist, squareform
 from algoritmos_base._common import compute_metrics, tabulate_clusters
 from algoritmos_base.km_milp import _build_milp_constraints, _solve_milp_assignment
 
+def _l2_normalize(mat: np.ndarray) -> np.ndarray:
+    """Proyecta cada fila sobre la hiperesfera unitaria L2."""
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    return mat / np.maximum(norms, 1e-12)
 
 def run_llm_km_milp(
     x_mat: np.ndarray,
@@ -29,8 +33,8 @@ def run_llm_km_milp(
     """
     Ejecuta K-Means con asignación MILP partiendo de los prototipos del LLM.
     """
-    x_mat = np.asarray(x_mat, dtype=float)
-    centroids = np.asarray(initial_centroids, dtype=float).copy()
+    x_mat = _l2_normalize(np.asarray(x_mat, dtype=float))
+    centroids = _l2_normalize(np.asarray(initial_centroids, dtype=float).copy())
     target = np.asarray(target_cardinality, dtype=int)
     n, k = int(x_mat.shape[0]), int(len(target))
 
@@ -56,7 +60,9 @@ def run_llm_km_milp(
         for j in range(1, k + 1):
             idx = np.where(p_new == j)[0]
             if len(idx) > 0:
-                new_centroids[j - 1] = x_mat[idx].mean(axis=0)
+                mean_vec = x_mat[idx].mean(axis=0)
+                norm = float(np.linalg.norm(mean_vec))
+                new_centroids[j - 1] = mean_vec / norm if norm > 1e-12 else mean_vec
 
         if float(np.max(np.abs(centroids - new_centroids))) < convergence_tol:
             converged_iter = iter_num
