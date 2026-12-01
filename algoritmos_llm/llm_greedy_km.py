@@ -39,6 +39,10 @@ def _greedy_constrained_assignment(
 
     return labels
 
+def _l2_normalize(mat: np.ndarray) -> np.ndarray:
+    """Proyecta cada fila sobre la hiperesfera unitaria L2."""
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    return mat / np.maximum(norms, 1e-12)
 
 def run_llm_greedy_km(
     x_mat: np.ndarray,
@@ -53,8 +57,8 @@ def run_llm_greedy_km(
     """
     Ejecuta K-Means con asignación voraz capacitada desde los prototipos del LLM.
     """
-    x_mat = np.asarray(x_mat, dtype=float)
-    centroids = np.asarray(initial_centroids, dtype=float).copy()
+    x_mat = _l2_normalize(np.asarray(x_mat, dtype=float))
+    centroids = _l2_normalize(np.asarray(initial_centroids, dtype=float).copy())
     target = np.asarray(target_cardinality, dtype=int)
     n, k = int(x_mat.shape[0]), int(len(target))
 
@@ -69,7 +73,9 @@ def run_llm_greedy_km(
         for j in range(1, k + 1):
             idx = np.where(p_new == j)[0]
             if len(idx) > 0:
-                new_centroids[j - 1] = x_mat[idx].mean(axis=0)
+                mean_vec = x_mat[idx].mean(axis=0)
+                norm = float(np.linalg.norm(mean_vec))
+                new_centroids[j - 1] = mean_vec / norm if norm > 1e-12 else mean_vec
 
         if float(np.max(np.abs(centroids - new_centroids))) < convergence_tol:
             p = p_new
