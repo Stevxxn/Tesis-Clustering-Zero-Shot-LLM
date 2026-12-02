@@ -1,7 +1,7 @@
 """
 02_prototipos_llm.py
 Módulo 2: Generación de prototipos semánticos Zero-Shot por semilla sobre un
-corpus fijo de embeddings/textos, comparando:
+corpus fijo de embeddings/textos (balanceados y desbalanceados), comparando:
 - Modelo 1 (Nube):  Qwen (qwen/qwen3.8-27b vía Groq)
 - Modelo 2 (Local): Gemma (gemma3:4b vía Ollama en localhost)
 Guarda los prototipos en datos_tesis/prototipos/semilla_{seed}/ y tiempos en TXT.
@@ -38,11 +38,18 @@ MAX_CHARS_POR_DOC = 300
 SEMILLAS = [42, 123, 2024, 7, 99]
 
 DATASETS_NOMBRES = [
+    # Corpus balanceados (Escenarios A y B - ya generados, se omitirán automáticamente)
     "sst5_500",
     "emotion_500",
     "multiclass_sentiment_500",
     "ag_news_500",
-    "yahoo_answers_500"
+    "yahoo_answers_500",
+    # Corpus desbalanceados (Escenario C)
+    "sst5_desb",
+    "emotion_desb",
+    "multiclass_sentiment_desb",
+    "ag_news_desb",
+    "yahoo_answers_desb",
 ]
 
 
@@ -251,7 +258,7 @@ def main():
                     print(f"[*] Consultando QWEN ({MODELO_QWEN})...")
                     desc_qwen, raw_qwen, t_qwen = consultar_qwen_groq(client_groq, prompt, k)
                     t_emb_ini = time.perf_counter()
-                    emb_qwen = modelo_sbert.encode(desc_qwen, convert_to_numpy=True)
+                    emb_qwen = modelo_sbert.encode(desc_qwen, normalize_embeddings=True, convert_to_numpy=True)
                     t_total_qwen = t_qwen + (time.perf_counter() - t_emb_ini)
 
                     np.save(out_qwen_npy, emb_qwen)
@@ -276,7 +283,7 @@ def main():
                     print(f"[*] Consultando GEMMA LOCAL ({MODELO_GEMMA})...")
                     desc_gemma, raw_gemma, t_gemma = consultar_gemma_local(client_ollama, prompt, k)
                     t_emb_ini = time.perf_counter()
-                    emb_gemma = modelo_sbert.encode(desc_gemma, convert_to_numpy=True)
+                    emb_gemma = modelo_sbert.encode(desc_gemma, normalize_embeddings=True, convert_to_numpy=True)
                     t_total_gemma = t_gemma + (time.perf_counter() - t_emb_ini)
 
                     np.save(out_gemma_npy, emb_gemma)

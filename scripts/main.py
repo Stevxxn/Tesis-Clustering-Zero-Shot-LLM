@@ -10,6 +10,7 @@ def pipeline():
         "scripts/01_generar_embeddings_muestra.py",
         "scripts/02_prototipos_llm.py",
         "scripts/03_correr_experimentos.py",
+        "scripts/04_prueba_nuevo_doc.py",
     ]
     for script in scripts:
         ejecutar_script(script)

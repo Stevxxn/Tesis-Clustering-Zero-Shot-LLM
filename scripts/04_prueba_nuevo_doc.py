@@ -3,7 +3,7 @@ scripts/04_analisis_y_pruebas.py
 ================================
 Módulo 4: Análisis de la Matriz de Costos, Inferencia Zero-Shot en tiempo real
 y generación de resúmenes estadísticos (Media ± Desviación Estándar) y gráficas
-multi-semilla para el documento de tesis.
+multi-semilla y multi-escenario (A, B y C) para el documento de tesis.
 """
 import json
 import sys
@@ -120,7 +120,7 @@ def probar_documentos_nuevos(
         "United Nations leaders met in Geneva to negotiate a new international climate treaty.",
     ]
 
-    emb_nuevos = modelo_sbert.encode(textos_prueba)
+    emb_nuevos = modelo_sbert.encode(textos_prueba, normalize_embeddings=True)
     matriz_costos_nuevos = cdist(emb_nuevos, prototipos, metric="cosine")
 
     for idx, texto in enumerate(textos_prueba):
@@ -142,6 +142,8 @@ def _graficar_subconjunto_ari(
 ):
     """Genera gráfica de barras agrupadas con media y desviación estándar entre semillas."""
     df_sub = df[(df["Dataset"].isin(datasets_lista)) & (df["Algoritmo"].isin(metodos))]
+    if df_sub.empty:
+        return
 
     pivote_mean = (
         df_sub.groupby(["Dataset", "Algoritmo"])["ARI"]
@@ -214,13 +216,84 @@ def _graficar_subconjunto_ari(
     img_out = CARPETA_RESULTADOS / nombre_archivo
     plt.savefig(img_out, dpi=300, bbox_inches="tight")
     plt.close()
-    print(f"[★] Gráfica multi-semilla guardada en alta resolución en: {img_out}")
+    print(f"[★] Gráfica guardada en alta resolución en: {img_out}")
+
+
+def _graficar_comparativa_escenarios(
+    df: pd.DataFrame,
+    metodos: list,
+    colores: list,
+    nombre_archivo: str = "comparativa_escenarios_A_B_C.png",
+):
+    """Compara el ARI promedio global de cada algoritmo a través de los escenarios A, B y C."""
+    if "Escenario" not in df.columns:
+        return
+
+    escenarios_orden = [
+        e for e in ["A_Balanceado", "B_Cuotas_Diferentes", "C_Desbalanceado"]
+        if e in df["Escenario"].unique()
+    ]
+    if len(escenarios_orden) < 2:
+        return
+
+    df_sub = df[df["Algoritmo"].isin(metodos)]
+    pivote_mean = (
+        df_sub.groupby(["Escenario", "Algoritmo"])["ARI"]
+        .mean()
+        .unstack("Algoritmo")
+        .reindex(index=escenarios_orden, columns=metodos)
+    )
+    pivote_std = (
+        df_sub.groupby(["Escenario", "Algoritmo"])["ARI"]
+        .std()
+        .fillna(0.0)
+        .unstack("Algoritmo")
+        .reindex(index=escenarios_orden, columns=metodos)
+    )
+
+    x = np.arange(len(escenarios_orden))
+    ancho = 0.8 / len(metodos)
+
+    fig, ax = plt.subplots(figsize=(11, 5.2), dpi=300)
+
+    for i, (metodo, color) in enumerate(zip(metodos, colores)):
+        if metodo not in pivote_mean.columns:
+            continue
+        desplazamiento = (i - len(metodos) / 2 + 0.5) * ancho
+        valores = pivote_mean[metodo].values
+        errores = pivote_std[metodo].values
+
+        ax.bar(
+            x + desplazamiento,
+            valores,
+            yerr=errores,
+            capsize=2.5,
+            error_kw={"elinewidth": 1, "ecolor": "#334155"},
+            width=ancho,
+            label=metodo,
+            color=color,
+        )
+
+    ax.set_title("Impacto de Cardinalidad y Desbalanceo por Escenario (ARI Promedio)", fontsize=12, fontweight="bold", pad=12)
+    ax.set_ylabel("Adjusted Rand Index (ARI)", fontsize=11)
+    ax.set_xlabel("Escenario Experimental", fontsize=11)
+    ax.set_xticks(x)
+    ax.set_xticklabels(escenarios_orden)
+    ax.grid(axis="y", linestyle="--", alpha=0.5)
+    ax.set_axisbelow(True)
+    ax.legend(title="Algoritmo", bbox_to_anchor=(1.02, 1), loc="upper left", frameon=True)
+
+    plt.tight_layout()
+    img_out = CARPETA_RESULTADOS / nombre_archivo
+    plt.savefig(img_out, dpi=300, bbox_inches="tight")
+    plt.close()
+    print(f"[★] Gráfica comparativa de escenarios guardada en: {img_out}")
 
 
 def generar_resumen_y_grafica():
     """
-    Lee el CSV consolidado multi-semilla del Módulo 3, calcula Media y Desviación Estándar
-    por algoritmo y genera las tablas y gráficas separadas por escala para la tesis.
+    Lee el CSV consolidado multi-semilla y multi-escenario del Módulo 3, calcula
+    Media y Desviación Estándar por escenario/algoritmo y genera tablas y gráficas.
     """
     csv_path = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
     if not csv_path.exists():
@@ -228,21 +301,24 @@ def generar_resumen_y_grafica():
         return
 
     print(f"\n============================================================")
-    print(f"3. RESUMEN GLOBAL MULTI-SEMILLA PARA TESIS (5 DATASETS x 5 SEMILLAS)")
+    print(f"3. RESUMEN GLOBAL MULTI-SEMILLA Y MULTI-ESCENARIO (A, B, C)")
     print(f"============================================================")
 
     df = pd.read_csv(csv_path)
+    if "Escenario" not in df.columns:
+        df["Escenario"] = "A_Balanceado"
+
     metricas_cols = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
 
-    # Tabla numérica de promedios globales
+    # Tabla numérica agrupada por Escenario, Nivel y Algoritmo
     resumen_mean = (
-        df.groupby(["Nivel", "Algoritmo"])[metricas_cols]
+        df.groupby(["Escenario", "Nivel", "Algoritmo"])[metricas_cols]
         .mean()
         .round(4)
-        .sort_values(by="ARI", ascending=False)
+        .sort_values(by=["Escenario", "ARI"], ascending=[True, False])
     )
     resumen_std = (
-        df.groupby(["Nivel", "Algoritmo"])[metricas_cols]
+        df.groupby(["Escenario", "Nivel", "Algoritmo"])[metricas_cols]
         .std()
         .fillna(0.0)
         .round(4)
@@ -273,28 +349,44 @@ def generar_resumen_y_grafica():
     colores_clave = ["#1f77b4", "#ff7f0e", "#2ca02c", "#17becf", "#d62728", "#9467bd", "#8c564b"]
 
     print("")
-    # Gráfica 1: Exclusiva para ag_news_500
-    _graficar_subconjunto_ari(
-        df=df,
-        datasets_lista=["ag_news_500"],
-        metodos=metodos_clave,
-        colores=colores_clave,
-        titulo="Comparativa de ARI en AG News (Media ± Std en 5 Semillas)",
-        nombre_archivo="comparativa_ari_ag_news.png",
-        ylim_max=0.74,
-        mostrar_valores=True,
-    )
+    # Gráficas detalladas por cada escenario (A, B, C)
+    for escenario in df["Escenario"].unique():
+        df_esc = df[df["Escenario"] == escenario]
+        ds_ag = ["ag_news_desb"] if escenario == "C_Desbalanceado" else ["ag_news_500"]
+        ds_otros = (
+            ["emotion_desb", "multiclass_sentiment_desb", "sst5_desb", "yahoo_answers_desb"]
+            if escenario == "C_Desbalanceado"
+            else ["emotion_500", "multiclass_sentiment_500", "sst5_500", "yahoo_answers_500"]
+        )
 
-    # Gráfica 2: Los otros 4 datasets con escala ampliada
-    _graficar_subconjunto_ari(
+        _graficar_subconjunto_ari(
+            df=df_esc,
+            datasets_lista=ds_ag,
+            metodos=metodos_clave,
+            colores=colores_clave,
+            titulo=f"ARI en AG News — {escenario} (Media ± Std en 5 Semillas)",
+            nombre_archivo=f"comparativa_ari_ag_news_{escenario}.png",
+            ylim_max=0.74,
+            mostrar_valores=True,
+        )
+
+        _graficar_subconjunto_ari(
+            df=df_esc,
+            datasets_lista=ds_otros,
+            metodos=metodos_clave,
+            colores=colores_clave,
+            titulo=f"ARI en Datasets Subjetivos y Multiclase — {escenario} (Media ± Std)",
+            nombre_archivo=f"comparativa_ari_otros_datasets_{escenario}.png",
+            ylim_max=0.35,
+            mostrar_valores=False,
+        )
+
+    # Gráfica comparativa resumen entre escenarios A, B y C
+    _graficar_comparativa_escenarios(
         df=df,
-        datasets_lista=["emotion_500", "multiclass_sentiment_500", "sst5_500", "yahoo_answers_500"],
         metodos=metodos_clave,
         colores=colores_clave,
-        titulo="Comparativa de ARI en Datasets Subjetivos y Multiclase (Media ± Std en 5 Semillas)",
-        nombre_archivo="comparativa_ari_otros_datasets.png",
-        ylim_max=0.35,
-        mostrar_valores=False,
+        nombre_archivo="comparativa_escenarios_A_B_C.png",
     )
 
 

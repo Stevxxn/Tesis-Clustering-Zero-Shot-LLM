@@ -2,7 +2,12 @@
 scripts/03_correr_experimentos.py
 =================================
 Orquestador experimental que evalúa múltiples semillas de prototipos e inicialización
-sobre el mismo corpus fijo de embeddings:
+sobre corpus balanceados y desbalanceados bajo tres escenarios de cardinalidad:
+  - Escenario A (A_Balanceado): Corpus balanceado [500, ...] + Cuotas balanceadas [500, ...]
+  - Escenario B (B_Cuotas_Diferentes): Corpus balanceado [500, ...] + Cuotas asimétricas (ej. [400, 600, 450, 550])
+  - Escenario C (C_Desbalanceado): Corpus desbalanceado real (ej. [800, 600, 400, 200]) + Cuotas balanceadas [500, ...]
+
+Compara:
 1. Baseline sin restricciones: K-Means++
 2. Algoritmos del repositorio (sin LLM): KM-MILP, SCK1, CSCLP, HCAKC, K-MedoidsSC
 3. Algoritmos guiados por LLM (Zero-Shot):
@@ -33,13 +38,29 @@ from algoritmos_llm.llm_greedy_km import run_llm_greedy_km
 
 SEMILLAS = [42, 123, 2024, 7, 99]
 
-DATASETS_LIMPIOS = [
+DATASETS_EXPERIMENTOS = [
+    # Corpus balanceados (Escenarios A y B)
     "ag_news_500",
     "emotion_500",
     "multiclass_sentiment_500",
     "sst5_500",
     "yahoo_answers_500",
+    # Corpus desbalanceados (Escenario C)
+    "ag_news_desb",
+    "emotion_desb",
+    "multiclass_sentiment_desb",
+    "sst5_desb",
+    "yahoo_answers_desb",
 ]
+
+# Cuotas asimétricas (Escenario B) que suman exactamente N = K * 500
+CUOTAS_DIFERENTES_POR_DS = {
+    "ag_news_500": np.array([400, 600, 450, 550], dtype=int),                            # K=4, N=2000
+    "emotion_500": np.array([400, 600, 450, 550, 420, 580], dtype=int),                  # K=6, N=3000
+    "multiclass_sentiment_500": np.array([400, 600, 500], dtype=int),                    # K=3, N=1500
+    "sst5_500": np.array([400, 600, 450, 550, 500], dtype=int),                          # K=5, N=2500
+    "yahoo_answers_500": np.array([400, 600, 450, 550, 400, 600, 450, 550, 480, 520], dtype=int),  # K=10, N=5000
+}
 
 CARPETA_DATOS = ROOT_DIR / "datos_tesis"
 CARPETA_RESULTADOS = ROOT_DIR / "resultados"
@@ -54,10 +75,25 @@ def registrar_tiempo(mensaje: str):
         f.write(f"[{timestamp}] {mensaje}\n")
 
 
-def registrar_fila(resultados, semilla, dataset_name, nivel, algoritmo, y_true, y_pred, x_mat, dist_mat, exec_time, target):
+def registrar_fila(
+    resultados,
+    escenario,
+    semilla,
+    dataset_name,
+    nivel,
+    algoritmo,
+    y_true,
+    y_pred,
+    x_mat,
+    dist_mat,
+    exec_time,
+    target,
+):
     metrics = compute_metrics(y_true, y_pred, x_mat, dist_matrix=dist_mat)
     card_pred = tabulate_clusters(y_pred, len(target))
+    dist_real = np.bincount(y_true)[1:]
     resultados.append({
+        "Escenario": escenario,
         "Semilla": semilla,
         "Dataset": dataset_name,
         "Nivel": nivel,
@@ -69,21 +105,22 @@ def registrar_fila(resultados, semilla, dataset_name, nivel, algoritmo, y_true, 
         "NMI": round(metrics["NMI"], 4),
         "Silhouette": round(metrics["Silhouette_mean"], 4),
         "Tiempo_s": round(exec_time, 4),
+        "Distribucion_Real": str(dist_real.tolist()),
         "Cardinalidad_Objetivo": str(target.tolist()),
         "Cardinalidad_Obtenida": str(card_pred.tolist()),
     })
     print(f"  [✓] {algoritmo:<24} | ARI: {metrics['ARI']:.4f} | NMI: {metrics['NMI']:.4f} | Sil: {metrics['Silhouette_mean']:.4f} | {exec_time:.2f}s")
     registrar_tiempo(
-        f"Módulo 3 | Semilla {semilla} | {dataset_name} | {algoritmo}: {exec_time:.4f} s (ARI={metrics['ARI']:.4f}, NMI={metrics['NMI']:.4f})"
+        f"Módulo 3 | {escenario} | Semilla {semilla} | {dataset_name} | {algoritmo}: {exec_time:.4f} s (ARI={metrics['ARI']:.4f}, NMI={metrics['NMI']:.4f})"
     )
 
 
 def main():
     t_global_ini = time.perf_counter()
-    registrar_tiempo("=== INICIO MÓDULO 3: EXPERIMENTOS MULTI-SEMILLA (EMBEDDINGS FIJOS) ===")
+    registrar_tiempo("=== INICIO MÓDULO 3: EXPERIMENTOS MULTI-SEMILLA Y MULTI-ESCENARIO (A, B, C) ===")
     resultados = []
 
-    for ds in DATASETS_LIMPIOS:
+    for ds in DATASETS_EXPERIMENTOS:
         emb_path = CARPETA_DATOS / "embeddings" / f"embeddings_{ds}.npy"
         lbl_path = CARPETA_DATOS / "labels" / f"labels_{ds}.npy"
 
@@ -92,7 +129,7 @@ def main():
             continue
 
         print(f"\n============================================================")
-        print(f"CARGANDO CORPUS FIJO: {ds}")
+        print(f"CARGANDO CORPUS: {ds}")
         print(f"============================================================")
 
         x_mat = np.load(emb_path)
@@ -102,78 +139,98 @@ def main():
         _, y_true_0 = np.unique(y_raw, return_inverse=True)
         y_true = y_true_0 + 1
         k = int(len(np.unique(y_true)))
-        target = np.bincount(y_true)[1:]  # [500, 500, ...]
+        dist_real = np.bincount(y_true)[1:]
+        target_balanceado = np.full(k, len(x_mat) // k, dtype=int)  # [500, 500, ...]
+
+        # Definir escenarios aplicables según si el dataset es balanceado (*_500) o desbalanceado (*_desb)
+        if ds.endswith("_desb"):
+            escenarios = {
+                "C_Desbalanceado": target_balanceado,
+            }
+        else:
+            target_diferente = CUOTAS_DIFERENTES_POR_DS[ds]
+            assert int(np.sum(target_diferente)) == len(x_mat), (
+                f"Las cuotas de {ds} ({np.sum(target_diferente)}) no suman N={len(x_mat)}"
+            )
+            escenarios = {
+                "A_Balanceado": target_balanceado,
+                "B_Cuotas_Diferentes": target_diferente,
+            }
 
         # Matriz de distancia coseno única por dataset
         dist_mat = squareform(pdist(x_mat, metric="cosine"))
 
-        # Los algoritmos determinísticos sin semilla (KM-MILP, K-MedoidsSC, HCAKC, CSCLP)
-        # se calculan una vez sobre el corpus fijo y se registran como referencia en cada semilla
-        t0 = time.perf_counter()
-        res_milp = clustering_with_size_constraints(x_mat, target, time_limit=60.0)
-        t_milp = time.perf_counter() - t0
+        for nombre_escenario, target in escenarios.items():
+            print(f"\n************************************************************")
+            print(f"ESCENARIO: {nombre_escenario} | Real: {dist_real.tolist()} | Cuotas: {target.tolist()}")
+            print(f"************************************************************")
 
-        t0 = time.perf_counter()
-        medoids = pam_kaufman_rousseeuw(dist_mat, k)
-        res_kmed = sc_medoids(dist_mat, k, target, medoids)
-        t_kmed = time.perf_counter() - t0
-
-        t0 = time.perf_counter()
-        pred_hcakc = hcakc_specified(x_mat, k, target, distance_method="cosine")
-        t_hcakc = time.perf_counter() - t0
-
-        t0 = time.perf_counter()
-        df_tmp = pd.DataFrame(x_mat)
-        df_tmp["class"] = y_true
-        res_csclp = run_csclp_algo(df_tmp, target.tolist(), dist_method="cosine")
-        t_csclp = time.perf_counter() - t0
-
-        for seed in SEMILLAS:
-            print(f"\n--- {ds} | SEMILLA {seed} ---")
-
-            # --- NIVEL 1: BASELINE SIN RESTRICCIONES (Varía por semilla) ---
+            # Algoritmos determinísticos sin semilla se calculan una vez por escenario
             t0 = time.perf_counter()
-            km_pred = KMeans(n_clusters=k, n_init=10, random_state=seed).fit_predict(x_mat) + 1
-            registrar_fila(resultados, seed, ds, "1_Baseline", "K-Means++ (Sin Restric.)", y_true, km_pred, x_mat, dist_mat, time.perf_counter() - t0, target)
+            res_milp = clustering_with_size_constraints(x_mat, target, time_limit=60.0)
+            t_milp = time.perf_counter() - t0
 
-            # --- NIVEL 2: ALGORITMOS DEL REPOSITORIO (SIN LLM) ---
-            registrar_fila(resultados, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
-
-            # SCK1 varía por semilla (inicialización aleatoria)
             t0 = time.perf_counter()
-            rng = np.random.default_rng(seed)
-            init_c = x_mat[rng.choice(len(x_mat), size=k, replace=False)]
-            res_sck1 = sck1_iterativo(x_mat, k, init_c, target)
-            registrar_fila(resultados, seed, ds, "2_Base_Constrained", "SCK1", y_true, res_sck1["assignments"], x_mat, dist_mat, time.perf_counter() - t0, target)
+            medoids = pam_kaufman_rousseeuw(dist_mat, k)
+            res_kmed = sc_medoids(dist_mat, k, target, medoids)
+            t_kmed = time.perf_counter() - t0
 
-            registrar_fila(resultados, seed, ds, "2_Base_Constrained", "K-MedoidsSC", y_true, res_kmed["y_predict"], x_mat, dist_mat, t_kmed, target)
-            registrar_fila(resultados, seed, ds, "2_Base_Constrained", "HCAKC", y_true, pred_hcakc, x_mat, dist_mat, t_hcakc, target)
-            registrar_fila(resultados, seed, ds, "2_Base_Constrained", "CSCLP", y_true, res_csclp["y_predict"], x_mat, dist_mat, t_csclp, target)
+            t0 = time.perf_counter()
+            pred_hcakc = hcakc_specified(x_mat, k, target, distance_method="cosine")
+            t_hcakc = time.perf_counter() - t0
 
-            # --- NIVEL 3: PROPUESTA GUIADA POR LLM (Prototipos de la semilla actual) ---
-            carpeta_proto_seed = CARPETA_DATOS / "prototipos" / f"semilla_{seed}"
-            for llm_name in ["qwen", "gemma"]:
-                proto_path = carpeta_proto_seed / f"prototipos_{llm_name}_{ds}.npy"
-                if not proto_path.exists():
-                    print(f"  [!] No se encontró {proto_path}, saltando {llm_name}...")
-                    continue
+            t0 = time.perf_counter()
+            df_tmp = pd.DataFrame(x_mat)
+            df_tmp["class"] = y_true
+            res_csclp = run_csclp_algo(df_tmp, target.tolist(), dist_method="cosine")
+            t_csclp = time.perf_counter() - t0
 
-                prototipos = np.load(proto_path)
+            for seed in SEMILLAS:
+                print(f"\n--- {ds} | {nombre_escenario} | SEMILLA {seed} ---")
 
-                # 3.1 LLM-Greedy-KM
-                res_g = run_llm_greedy_km(x_mat, y_true, prototipos, target, dist_matrix=dist_mat)
-                registrar_fila(resultados, seed, ds, "3_Propuesta_LLM", f"LLM-Greedy-KM ({llm_name.upper()})", y_true, res_g["y_predict"], x_mat, dist_mat, res_g["Execution_Time"], target)
+                # --- NIVEL 1: BASELINE SIN RESTRICCIONES (Varía por semilla) ---
+                t0 = time.perf_counter()
+                km_pred = KMeans(n_clusters=k, n_init=10, random_state=seed).fit_predict(x_mat) + 1
+                registrar_fila(resultados, nombre_escenario, seed, ds, "1_Baseline", "K-Means++ (Sin Restric.)", y_true, km_pred, x_mat, dist_mat, time.perf_counter() - t0, target)
 
-                # 3.2 LLM-KM-MILP
-                res_m = run_llm_km_milp(x_mat, y_true, prototipos, target, dist_matrix=dist_mat, time_limit=60.0)
-                registrar_fila(resultados, seed, ds, "3_Propuesta_LLM", f"LLM-KM-MILP ({llm_name.upper()})", y_true, res_m["y_predict"], x_mat, dist_mat, res_m["Execution_Time"], target)
+                # --- NIVEL 2: ALGORITMOS DEL REPOSITORIO (SIN LLM) ---
+                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
+
+                # SCK1 varía por semilla (inicialización aleatoria)
+                t0 = time.perf_counter()
+                rng = np.random.default_rng(seed)
+                init_c = x_mat[rng.choice(len(x_mat), size=k, replace=False)]
+                res_sck1 = sck1_iterativo(x_mat, k, init_c, target)
+                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "SCK1", y_true, res_sck1["assignments"], x_mat, dist_mat, time.perf_counter() - t0, target)
+
+                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "K-MedoidsSC", y_true, res_kmed["y_predict"], x_mat, dist_mat, t_kmed, target)
+                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "HCAKC", y_true, pred_hcakc, x_mat, dist_mat, t_hcakc, target)
+                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "CSCLP", y_true, res_csclp["y_predict"], x_mat, dist_mat, t_csclp, target)
+
+                # --- NIVEL 3: PROPUESTA GUIADA POR LLM (Prototipos de la semilla actual) ---
+                carpeta_proto_seed = CARPETA_DATOS / "prototipos" / f"semilla_{seed}"
+                for llm_name in ["qwen", "gemma"]:
+                    proto_path = carpeta_proto_seed / f"prototipos_{llm_name}_{ds}.npy"
+                    if not proto_path.exists():
+                        print(f"  [!] No se encontró {proto_path}, saltando {llm_name}...")
+                        continue
+
+                    prototipos = np.load(proto_path)
+
+                    # 3.1 LLM-Greedy-KM
+                    res_g = run_llm_greedy_km(x_mat, y_true, prototipos, target, dist_matrix=dist_mat)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-Greedy-KM ({llm_name.upper()})", y_true, res_g["y_predict"], x_mat, dist_mat, res_g["Execution_Time"], target)
+
+                    # 3.2 LLM-KM-MILP
+                    res_m = run_llm_km_milp(x_mat, y_true, prototipos, target, dist_matrix=dist_mat, time_limit=60.0)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-KM-MILP ({llm_name.upper()})", y_true, res_m["y_predict"], x_mat, dist_mat, res_m["Execution_Time"], target)
 
     df_final = pd.DataFrame(resultados)
     out_csv = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
     df_final.to_csv(out_csv, index=False)
 
     dt_global = time.perf_counter() - t_global_ini
-    print(f"\n[★] EXPERIMENTOS MULTI-SEMILLA FINALIZADOS EN {dt_global:.2f} s.")
+    print(f"\n[★] EXPERIMENTOS MULTI-ESCENARIO (A, B, C) FINALIZADOS EN {dt_global:.2f} s.")
     print(f"[★] Resultados guardados en: {out_csv}")
     print(f"[★] Tiempos registrados en:  {ARCHIVO_TIEMPOS}")
     registrar_tiempo(f"=== FIN MÓDULO 3 | TIEMPO GLOBAL: {dt_global:.2f} s ===\n")
