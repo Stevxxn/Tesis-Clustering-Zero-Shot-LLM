@@ -166,18 +166,11 @@ def main():
             print(f"************************************************************")
 
             # Algoritmos determinísticos sin semilla se calculan una vez por escenario
-            t0 = time.perf_counter()
-            res_milp = clustering_with_size_constraints(x_mat, target, time_limit=60.0)
-            t_milp = time.perf_counter() - t0
-
+            
             t0 = time.perf_counter()
             medoids = pam_kaufman_rousseeuw(dist_mat, k)
             res_kmed = sc_medoids(dist_mat, k, target, medoids)
             t_kmed = time.perf_counter() - t0
-
-            t0 = time.perf_counter()
-            pred_hcakc = hcakc_specified(x_mat, k, target, distance_method="cosine")
-            t_hcakc = time.perf_counter() - t0
 
             t0 = time.perf_counter()
             df_tmp = pd.DataFrame(x_mat)
@@ -194,6 +187,22 @@ def main():
                 registrar_fila(resultados, nombre_escenario, seed, ds, "1_Baseline", "K-Means++ (Sin Restric.)", y_true, km_pred, x_mat, dist_mat, time.perf_counter() - t0, target)
 
                 # --- NIVEL 2: ALGORITMOS DEL REPOSITORIO (SIN LLM) ---
+                t0 = time.perf_counter()
+                res_milp = clustering_with_size_constraints(x_mat, target, seed = seed, time_limit=60.0)
+                t_milp = time.perf_counter() - t0
+
+                t0 = time.perf_counter()
+
+                pred_hcakc = hcakc_specified(
+                    x_mat,
+                    k,
+                    target,
+                    distance_method="cosine",
+                    random_state=seed
+                )
+
+                t_hcakc = time.perf_counter() - t0
+
                 registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
 
                 # SCK1 varía por semilla (inicialización aleatoria)
@@ -232,7 +241,7 @@ def main():
     dt_global = time.perf_counter() - t_global_ini
     print(f"\n[★] EXPERIMENTOS MULTI-ESCENARIO (A, B, C) FINALIZADOS EN {dt_global:.2f} s.")
     print(f"[★] Resultados guardados en: {out_csv}")
-    print(f"[★] Tiempos registrados en:  {ARCHIVO_TIEMPOS}")
+    print(f"[★] Tiempos registrados en:5  {ARCHIVO_TIEMPOS}")
     registrar_tiempo(f"=== FIN MÓDULO 3 | TIEMPO GLOBAL: {dt_global:.2f} s ===\n")
 
 

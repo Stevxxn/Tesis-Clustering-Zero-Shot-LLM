@@ -7,7 +7,7 @@ def ejecutar_script(nombre_archivo):
 
 def pipeline():
     scripts = [
-        "scripts/01_generar_embeddings_muestra.py",
+        "scripts/01_generar_embeddings.py",
         "scripts/02_prototipos_llm.py",
         "scripts/03_correr_experimentos.py",
         "scripts/04_prueba_nuevo_doc.py",
