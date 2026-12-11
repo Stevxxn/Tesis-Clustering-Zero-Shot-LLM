@@ -5,8 +5,12 @@ Módulo 4: Análisis de la Matriz de Costos, Inferencia Zero-Shot en tiempo real
 y generación de resúmenes estadísticos (Media ± Desviación Estándar) y gráficas
 multi-semilla y multi-escenario (A, B y C) para el documento de tesis.
 """
+import argparse
+import ast
 import json
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 import numpy as np
 
@@ -16,16 +20,22 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 import pandas as pd
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from scipy.spatial.distance import cdist
-from sentence_transformers import SentenceTransformer
 
-from algoritmos_llm.llm_greedy_km import _greedy_constrained_assignment, run_llm_greedy_km
-from algoritmos_llm.llm_km_milp import run_llm_km_milp
+
+
 
 CARPETA_DATOS = ROOT_DIR / "datos_tesis"
 CARPETA_RESULTADOS = ROOT_DIR / "resultados"
-SEMILLA_BASE_INSPECCION = 42
+SEMILLAS = [42, 123, 2024, 7, 99]
+SEMILLA_BASE_INSPECCION = SEMILLAS[0]
+EMBEDDER = "sbert"
+CARPETA_VECTORES = CARPETA_DATOS
+CARPETA_ENTRADA = CARPETA_RESULTADOS
+
 
 
 def inspeccionar_matriz_costos(
@@ -41,10 +51,10 @@ def inspeccionar_matriz_costos(
     print(f"1. AUDITORÍA DE MATRIZ DE COSTOS: {dataset_name} ({llm.upper()} | Semilla {semilla})")
     print(f"============================================================")
 
-    x_mat = np.load(CARPETA_DATOS / "embeddings" / f"embeddings_{dataset_name}.npy")
+    x_mat = np.load(CARPETA_VECTORES / "embeddings" / f"embeddings_{dataset_name}.npy")
     y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
     prototipos = np.load(
-        CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.npy"
+        CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.npy"
     )
 
     _, y_true_0 = np.unique(y_raw, return_inverse=True)
@@ -68,9 +78,10 @@ def inspeccionar_matriz_costos(
 
     # Diagnóstico 2: Costo ideal vs. Costo tras aplicar restricción de tamaño
     costo_ideal = float(np.sum(np.min(C, axis=1)))
+    from algoritmos_llm.llm_greedy_km import _greedy_constrained_assignment
     asignacion_restringida = _greedy_constrained_assignment(C, cupos)
     costo_restringido = float(sum(C[i, asignacion_restringida[i] - 1] for i in range(len(C))))
-    incremento_pct = ((costo_restringido - costo_ideal) / costo_ideal) * 100
+    incremento_pct = ((costo_restringido - costo_ideal) / costo_ideal) * 100 if costo_ideal > 0 else float("nan")
 
     print(f"[*] Costo total mínimo ideal (sin cupos): {costo_ideal:.2f}")
     print(f"[*] Costo total tras restricción tamaño:  {costo_restringido:.2f} (+{incremento_pct:.2f}% de ajuste por balanceo)")
@@ -81,14 +92,35 @@ def inspeccionar_matriz_costos(
         index=[f"Doc_{i}" for i in range(5)],
     )
     df_muestra["Asignado_Restringido"] = asignacion_restringida[:5]
+    df_muestra.to_csv(CARPETA_RESULTADOS / f"auditoria_{dataset_name}_{llm}_s{semilla}.csv")
     print("\n[*] Muestra de las primeras 5 filas de C^(0):")
     print(df_muestra.round(4))
+
+
+def preparar_inferencia():
+    from embedders_comunes import MODELOS
+    from sentence_transformers import SentenceTransformer
+    import torch
+    torch.set_num_threads(4)
+    repo, dim, batch, prefix = MODELOS[EMBEDDER]
+    modelo_sbert = SentenceTransformer(repo, device="cpu", local_files_only=True)
+
+    textos_prueba = [
+        "NASA launches a new deep space telescope to study distant exoplanets and galaxies.",
+        "The central bank announced an unexpected interest rate cut amid inflation concerns.",
+        "Real Madrid secured a dramatic victory in the Champions League final last night.",
+        "United Nations leaders met in Geneva to negotiate a new international climate treaty.",
+    ]
+
+    emb_nuevos = modelo_sbert.encode([prefix + t for t in textos_prueba], batch_size=batch, normalize_embeddings=True)
+    return textos_prueba, emb_nuevos
 
 
 def probar_documentos_nuevos(
     dataset_name: str = "ag_news_500",
     llm: str = "qwen",
     semilla: int = SEMILLA_BASE_INSPECCION,
+    datos_inferencia=None,
 ):
     """
     Prueba de inferencia Zero-Shot sobre textos nuevos no vistos, proyectándolos
@@ -98,36 +130,29 @@ def probar_documentos_nuevos(
     print(f"2. PRUEBA DE INFERENCIA ZERO-SHOT ({dataset_name} - {llm.upper()} | Semilla {semilla})")
     print(f"============================================================")
 
-    carpeta_proto = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}"
+    carpeta_proto = CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}"
     proto_npy = carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy"
-    proto_json = carpeta_proto / f"prototipos_{llm}_{dataset_name}.json"
+    proto_json = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
 
     if not proto_json.exists():
-        print(f"[!] No se encontró {proto_json} para leer los nombres de temas.")
-        return
+        raise FileNotFoundError(proto_json)
 
     prototipos = np.load(proto_npy)
     with open(proto_json, "r", encoding="utf-8") as f:
         info_temas = json.load(f)
 
     nombres_temas = [item.get("theme_name", f"Tema {i}") for i, item in enumerate(info_temas)]
-    modelo_sbert = SentenceTransformer("all-MiniLM-L6-v2")
-
-    textos_prueba = [
-        "NASA launches a new deep space telescope to study distant exoplanets and galaxies.",
-        "The central bank announced an unexpected interest rate cut amid inflation concerns.",
-        "Real Madrid secured a dramatic victory in the Champions League final last night.",
-        "United Nations leaders met in Geneva to negotiate a new international climate treaty.",
-    ]
-
-    emb_nuevos = modelo_sbert.encode(textos_prueba, normalize_embeddings=True)
+    textos_prueba, emb_nuevos = datos_inferencia if datos_inferencia is not None else preparar_inferencia()
     matriz_costos_nuevos = cdist(emb_nuevos, prototipos, metric="cosine")
 
+    filas = []
     for idx, texto in enumerate(textos_prueba):
         fila_costos = matriz_costos_nuevos[idx]
         ganador = int(np.argmin(fila_costos))
         print(f"\nTexto: '{texto}'")
         print(f"  -> Categoría descubierta: [{nombres_temas[ganador]}] (Costo coseno: {fila_costos[ganador]:.4f})")
+        filas.append(dict(Embedder=EMBEDDER, Dataset=dataset_name, LLM=llm, Semilla=semilla, Texto=texto, Cluster_Prototipo=ganador+1, Tema=nombres_temas[ganador], Costo_coseno=float(fila_costos[ganador])))
+    return filas
 
 
 def _graficar_subconjunto_ari(
@@ -207,7 +232,7 @@ def _graficar_subconjunto_ari(
         ha="right" if len(datasets_lista) > 1 else "center",
     )
     if ylim_max:
-        ax.set_ylim(0, ylim_max)
+        pass  # Escala automática: no recortar ARI negativos ni barras de error
     ax.grid(axis="y", linestyle="--", alpha=0.5)
     ax.set_axisbelow(True)
     ax.legend(title="Algoritmo", bbox_to_anchor=(1.02, 1), loc="upper left", frameon=True)
@@ -295,18 +320,24 @@ def generar_resumen_y_grafica():
     Lee el CSV consolidado multi-semilla y multi-escenario del Módulo 3, calcula
     Media y Desviación Estándar por escenario/algoritmo y genera tablas y gráficas.
     """
-    csv_path = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
+    csv_path = CARPETA_ENTRADA / "metricas_consolidadas.csv"
     if not csv_path.exists():
         print(f"\n[!] Ejecuta primero scripts/03_correr_experimentos.py para generar {csv_path}")
-        return
+        raise FileNotFoundError(csv_path)
 
     print(f"\n============================================================")
     print(f"3. RESUMEN GLOBAL MULTI-SEMILLA Y MULTI-ESCENARIO (A, B, C)")
     print(f"============================================================")
 
     df = pd.read_csv(csv_path)
-    if "Escenario" not in df.columns:
-        df["Escenario"] = "A_Balanceado"
+    keys = ["Dataset", "Escenario", "Algoritmo", "Semilla"]
+    if len(df) != 750 or df.duplicated(keys).any() or set(df["Embedder"]) != {EMBEDDER}:
+        raise ValueError("CSV definitivo inválido o embedder incorrecto")
+    if not df.groupby(keys[:3])["Semilla"].apply(lambda x: set(x)=={42,123,2024,7,99}).all():
+        raise ValueError("Semillas incompletas")
+    if not np.isfinite(df[["ARI","AMI","NMI","Silhouette","Tiempo_s"]].to_numpy()).all():
+        raise ValueError("Métricas no finitas")
+    exportar_estadisticas(df)
 
     metricas_cols = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
 
@@ -338,6 +369,7 @@ def generar_resumen_y_grafica():
     print(f"\n[★] Tabla académica (Media ± Std) guardada en: {CARPETA_RESULTADOS / 'tabla_paper_mean_std.csv'}")
 
     metodos_clave = [
+        "SCK1", "HCAKC", "K-MedoidsSC",
         "CSCLP",
         "K-Means++ (Sin Restric.)",
         "KM-MILP",
@@ -346,7 +378,7 @@ def generar_resumen_y_grafica():
         "LLM-KM-MILP (GEMMA)",
         "LLM-KM-MILP (QWEN)",
     ]
-    colores_clave = ["#1f77b4", "#ff7f0e", "#2ca02c", "#17becf", "#d62728", "#9467bd", "#8c564b"]
+    colores_clave = ["#7f7f7f", "#bcbd22", "#e377c2", "#1f77b4", "#ff7f0e", "#2ca02c", "#17becf", "#d62728", "#9467bd", "#8c564b"]
 
     print("")
     # Gráficas detalladas por cada escenario (A, B, C)
@@ -405,12 +437,12 @@ def exportar_asignacion_documentos(
     print(f"4. DETALLE DE ASIGNACIÓN POR DOCUMENTO: {dataset_name} ({llm.upper()} - {metodo.upper()} | Semilla {semilla})")
     print(f"============================================================")
 
-    carpeta_proto = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}"
-    x_mat = np.load(CARPETA_DATOS / "embeddings" / f"embeddings_{dataset_name}.npy")
+    carpeta_proto = CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}"
+    x_mat = np.load(CARPETA_VECTORES / "embeddings" / f"embeddings_{dataset_name}.npy")
     y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
     prototipos = np.load(carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy")
 
-    proto_json = carpeta_proto / f"prototipos_{llm}_{dataset_name}.json"
+    proto_json = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
     nombres_temas = {}
     if proto_json.exists():
         with open(proto_json, "r", encoding="utf-8") as f:
@@ -422,6 +454,8 @@ def exportar_asignacion_documentos(
     y_true = y_true_0 + 1
     cupos = np.bincount(y_true)[1:]
 
+    from algoritmos_llm.llm_greedy_km import run_llm_greedy_km
+    from algoritmos_llm.llm_km_milp import run_llm_km_milp
     if metodo == "milp":
         res = run_llm_km_milp(x_mat, y_true, prototipos, cupos, time_limit=60.0)
     else:
@@ -450,27 +484,72 @@ def exportar_asignacion_documentos(
     print(f"\n[★] Listado completo de los {len(df_asignaciones)} documentos guardado en:\n    {out_csv}")
 
 
-def main():
-    inspeccionar_matriz_costos(dataset_name="ag_news_500", llm="qwen", semilla=42)
-    probar_documentos_nuevos(dataset_name="ag_news_500", llm="qwen", semilla=42)
-    generar_resumen_y_grafica()
+def exportar_estadisticas(df):
+    metricas = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
+    grupos = ["Dataset", "Escenario", "Algoritmo"]
+    resumen = df.groupby(grupos)[metricas].agg(["mean", "std"])
+    resumen.columns = [f"{m}_{e}" for m,e in resumen.columns]
+    resumen.to_csv(CARPETA_RESULTADOS / "resumen_estadistico.csv", encoding="utf-8-sig")
+    df.groupby("Algoritmo")[metricas].mean().to_csv(CARPETA_RESULTADOS / "tabla_global.csv")
+    objetivo = df.Cardinalidad_Objetivo.map(ast.literal_eval)
+    obtenido = df.Cardinalidad_Obtenida.map(ast.literal_eval)
+    for a,b,n,k in zip(objetivo, obtenido, df.N, df.K):
+        if len(a)!=k or len(b)!=k or sum(a)!=n or sum(b)!=n:
+            raise ValueError("Cardinalidades inconsistentes")
+    control = df[grupos + ["Semilla"]].copy()
+    control["Exacto_orden"] = [a==b for a,b in zip(objetivo,obtenido)]
+    control["Exacto_sin_orden"] = [sorted(a)==sorted(b) for a,b in zip(objetivo,obtenido)]
+    control.to_csv(CARPETA_RESULTADOS / "cardinalidad_detalle.csv", index=False)
+    control.groupby(["Escenario","Algoritmo"])[["Exacto_orden","Exacto_sin_orden"]].agg(["sum","count","mean"]).to_csv(CARPETA_RESULTADOS / "cumplimiento_cardinalidad.csv")
 
-    # Exportar asignaciones con MILP y con Greedy para comparar ambos
-    exportar_asignacion_documentos(
-        dataset_name="ag_news_500",
-        llm="qwen",
-        metodo="milp",
-        semilla=42,
-        mostrar_primeros=15,
-    )
-    exportar_asignacion_documentos(
-        dataset_name="ag_news_500",
-        llm="qwen",
-        metodo="greedy",
-        semilla=42,
-        mostrar_primeros=15,
-    )
+
+def main():
+    global EMBEDDER, CARPETA_VECTORES, CARPETA_RESULTADOS, CARPETA_ENTRADA
+    parser = argparse.ArgumentParser(description="Análisis individual por embedder")
+    parser.add_argument("--embedder", choices=["sbert","e5_base","bge_large","todos"], default="todos")
+    parser.add_argument("--modo", choices=["estadisticas","auditoria","inferencia","asignaciones","todo"], default="estadisticas")
+    parser.add_argument("--llm", choices=["qwen","gemma","todos"], default="todos")
+    args = parser.parse_args()
+    modelos = ["sbert","e5_base","bge_large"] if args.embedder == "todos" else [args.embedder]
+    for EMBEDDER in modelos:
+        CARPETA_VECTORES = CARPETA_DATOS if EMBEDDER == "sbert" else CARPETA_DATOS / "embedders" / EMBEDDER
+        CARPETA_ENTRADA = ROOT_DIR / "resultados" / EMBEDDER
+        CARPETA_RESULTADOS = CARPETA_ENTRADA / "analisis"
+        CARPETA_RESULTADOS.mkdir(parents=True, exist_ok=True)
+        print(f"\n=== {EMBEDDER} | {args.modo} ===")
+        inicio_embedder = time.perf_counter()
+        if args.modo in ("estadisticas","todo"):
+            generar_resumen_y_grafica()
+        datos_inferencia = preparar_inferencia() if args.modo in ("inferencia", "todo") else None
+        filas_inferencia = []
+        llms = ["qwen", "gemma"] if args.llm == "todos" else [args.llm]
+        for llm in llms:
+            for semilla in SEMILLAS:
+                if args.modo in ("auditoria","todo"):
+                    inspeccionar_matriz_costos(llm=llm, semilla=semilla)
+                if args.modo in ("inferencia","todo"):
+                    filas_inferencia.extend(probar_documentos_nuevos(llm=llm, semilla=semilla, datos_inferencia=datos_inferencia))
+                if args.modo in ("asignaciones","todo"):
+                    for metodo in ("milp","greedy"):
+                        exportar_asignacion_documentos(llm=llm, metodo=metodo, semilla=semilla)
+
+        if filas_inferencia:
+            pd.DataFrame(filas_inferencia).to_csv(CARPETA_RESULTADOS / f"inferencias_{args.llm}.csv", index=False, encoding="utf-8-sig")
+        with (CARPETA_RESULTADOS / "tiempos_ejecucion.txt").open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} | {EMBEDDER} | {args.modo} | {args.llm} | OK | {time.perf_counter()-inicio_embedder:.6f} s\n")
 
 
 if __name__ == "__main__":
-    main()
+    inicio = time.perf_counter()
+    estado = "ERROR"
+    try:
+        main()
+        estado = "OK"
+    finally:
+        elapsed = time.perf_counter() - inicio
+        ruta = ROOT_DIR / "resultados" / "tiempos_modulo04.txt"
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        with ruta.open("a", encoding="utf-8") as f:
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} | {' '.join(sys.argv[1:])} | {estado} | TOTAL: {elapsed:.6f} s\n")
+        print(f"Tiempo global módulo 04: {elapsed:.4f} s ({estado})")
+

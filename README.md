@@ -1,219 +1,150 @@
 <div align="center">
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0D9488&height=210&section=header&text=Zero-Shot%20Constrained%20Clustering&fontSize=36&fontColor=FFFFFF&fontAlignY=38" width="100%" alt="Banner del proyecto"/>
 
-<!-- Banner moderno generado con Capsule Render -->
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0F172A,50:1E3A8A,100:0D9488&height=210&section=header&text=Zero-Shot%20Constrained%20Clustering&fontSize=36&fontColor=FFFFFF&fontAlignY=38&desc=Agrupamiento%20Documental%20con%20Restricciones%20de%20Cardinalidad%20Guiado%20por%20LLMs&descSize=16&descAlignY=58&animation=fadeIn" width="100%" alt="Banner del Proyecto"/>
+# Clustering con Restricciones de Tamaño Guiado por LLMs para Agrupamiento Zero-Shot de Documentos
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python"/>
-  <img src="https://img.shields.io/badge/Embeddings-Sentence--BERT-0D9488?style=for-the-badge&logo=huggingface&logoColor=white" alt="SBERT"/>
-  <img src="https://img.shields.io/badge/LLM%20Nube-Qwen%203.8%2027B-F97316?style=for-the-badge" alt="Qwen"/>
-  <img src="https://img.shields.io/badge/LLM%20Local-Gemma%203%204B-2563EB?style=for-the-badge&logo=ollama&logoColor=white" alt="Gemma"/>
-  <img src="https://img.shields.io/badge/Solver-HiGHS%20MILP%20%7C%20Greedy-16A34A?style=for-the-badge" alt="Solver"/>
-</p>
+![Python](https://img.shields.io/badge/Python-3.14.3-3776AB?style=for-the-badge&logo=python) ![Embedders](https://img.shields.io/badge/Embedders-SBERT%20%7C%20E5%20%7C%20BGE-0D9488?style=for-the-badge) ![LLM](https://img.shields.io/badge/LLM-Qwen%20%7C%20Gemma-F97316?style=for-the-badge) ![Solver](https://img.shields.io/badge/Solver-HiGHS%20%7C%20Greedy-16A34A?style=for-the-badge)
 
-<p align="center">
-  <b>Trabajo de Titulación · Ingeniería en Ciencias de la Computación</b><br/>
-  <i>Acoplamiento de abstracción semántica Zero-Shot mediante LLMs con optimización combinatoria de tamaño estricto.</i>
-</p>
+**Trabajo de titulación · Ingeniería en Computación · Universidad Politécnica Salesiana**
 
-[Arquitectura](#-arquitectura-del-flujo-experimental) •
-[Estructura](#-estructura-del-repositorio) •
-[Algoritmos](#-niveles-de-evaluación-algorítmica) •
-[Datasets](#-datasets-benchmark) •
-[Instalación](#-instalación-y-ejecución) •
-[Versiones](#-evolución-del-proyecto)
-
+[Arquitectura](#arquitectura) · [Diseño experimental](#diseño-experimental) · [Instalación](#instalación) · [Ejecución](#ejecución) · [Resultados](#resultados) · [Versiones](#versiones)
 </div>
 
----
+## Motivación y propuesta
 
-## 🎯 Motivación y Propuesta
+Se estudia la inicialización semántica mediante prototipos generados por LLMs y su combinación con asignación capacitada MILP o voraz y refinamiento iterativo. El objetivo es evaluar la calidad del agrupamiento documental, el cumplimiento de cuotas y el costo computacional frente a métodos sin guía LLM. La evaluación zero-shot no utiliza etiquetas individuales para generar los prototipos; las etiquetas intervienen en la construcción del corpus, la definición experimental de K y la evaluación.
 
-Los algoritmos clásicos de **clustering con restricciones de cardinalidad** (tamaño fijo por grupo) dependen exclusivamente de distancias geométricas e inicializaciones aleatorias o heurísticas, careciendo de comprensión temática sobre el contenido de los documentos. Por otro lado, los **Modelos de Lenguaje de Gran Escala (LLMs)** descubren temas latentes sin supervisión (*Zero-Shot*), pero no garantizan el cumplimiento exacto de cupos numéricos.
-
-Este proyecto resuelve ambas limitaciones mediante un **marco híbrido en 4 etapas**:
-
-> **Representación Vectorial Densa (`SBERT`)** $\longrightarrow$ **Prototipos Semánticos *Zero-Shot* (`Qwen` / `Gemma`)** $\longrightarrow$ **Matriz de Costos Inicial $C^{(0)}$** $\longrightarrow$ **Asignación y Refinamiento Capacitado (`MILP` / `Greedy`)**
-
----
-
-## 🧭 Arquitectura del Flujo Experimental
-
-GitHub renderiza automáticamente este diagrama de flujo interactivo:
+## Arquitectura
 
 ```mermaid
-flowchart LR
-    subgraph E1["1. Corpus y Embeddings"]
-        D["📚 5 Datasets Balanceados<br/>(500 docs / clase)"] --> SB["🧠 Sentence-BERT<br/>all-MiniLM-L6-v2"]
-        SB --> X["📐 Matriz Normalizada X<br/>(N × 384, L2)"]
-        D -.->|"Aislado hasta evaluación"| Y["🏷️ Etiquetas Reales Y_true<br/>+ Cuotas ζ = [500, ...]"]
-    end
-
-    subgraph E2["2. Prototipos Zero-Shot (5 Semillas)"]
-        D --> M["🎲 Submuestra No Etiquetada<br/>(m = 60 docs, ≤ 300 chars)"]
-        M --> LLM["🤖 Qwen 3.8 27B (Groq)<br/>Gemma 3 4B (Ollama)"]
-        LLM --> P["📌 Prototipos Semánticos P_LLM<br/>(K × 384, Validación 100%)"]
-    end
-
-    subgraph E3["3. Competencia Restringida"]
-        X & P --> C0["🧮 Matriz de Costos Inicial<br/>C^(0) = 1 - cos(X, P_LLM)"]
-        C0 --> PROP["🚀 Propuesta LLM<br/>• LLM-KM-MILP (HiGHS)<br/>• LLM-Greedy-KM"]
-        X --> BASE["⚙️ Baselines Sin LLM<br/>• K-Means++ (Libre)<br/>• KM-MILP, SCK1, CSCLP,<br/>HCAKC, K-MedoidsSC"]
-    end
-
-    subgraph E4["4. Auditoría y Resultados"]
-        PROP & BASE & Y --> MET["📊 Métricas (Media ± Std)<br/>ARI · AMI · NMI · Silhouette · Tiempo"]
-        C0 & PROP --> AUD["🔍 Auditoría C^(0), Inferencia<br/>Zero-Shot y CSV Asignaciones"]
-    end
-
-    style E1 fill:#EFF6FF,stroke:#2563EB,stroke-width:1.5px
-    style E2 fill:#F0FDF4,stroke:#16A34A,stroke-width:1.5px
-    style E3 fill:#FEFCE8,stroke:#CA8A04,stroke-width:1.5px
-    style E4 fill:#FAF5FF,stroke:#7C3AED,stroke-width:1.5px
+flowchart TD
+ D[Corpus y cuotas] --> X[01: Embeddings de documentos]
+ D --> S[Submuestra sin etiquetas]
+ S --> L[02: Qwen y Gemma]
+ L --> P[Prototipos textuales y embeddings]
+ X --> V[07: Validación de matrices]
+ P --> V
+ V --> E[03: Experimentos por embedder]
+ E --> A[04: Análisis individual]
+ A --> C[06: Comparación global]
+ D -.-> B[05: Benchmark auxiliar]
 ```
 
----
+El orquestador `scripts/main.py` coordina las etapas. Los documentos y los prototipos se representan en el mismo espacio vectorial en cada experimento.
 
-## 📂 Estructura del Repositorio
+| Embedder | Modelo Hugging Face | Dimensión |
+|---|---|---:|
+| `sbert` | `sentence-transformers/all-MiniLM-L6-v2` | 384 |
+| `e5_base` | `intfloat/e5-base-v2` | 768 |
+| `bge_large` | `BAAI/bge-large-en-v1.5` | 1024 |
+
+Normalización L2; prefijo `query: ` para documentos y prototipos E5. Los textos de prototipos se reutilizan entre embedders. Qwen se consulta mediante Groq y Gemma mediante Ollama (`gemma3:4b`). Se emplean 60 documentos de muestra, truncados a 300 caracteres, por variante y semilla.
+
+## Diseño experimental
+
+| Dataset | K | N por variante | Cuotas desbalanceadas |
+|---|---:|---:|---|
+| AG News | 4 | 2000 | 800,600,400,200 |
+| Emotion | 6 | 3000 | 850,700,550,400,300,200 |
+| Multiclass Sentiment | 3 | 1500 | 800,500,200 |
+| SST-5 | 5 | 2500 | 800,650,500,350,200 |
+| Yahoo Answers | 10 | 5000 | 800,700,650,600,550,450,400,350,300,200 |
+
+Cada familia tiene una variante balanceada (500 por clase) y otra desbalanceada. Escenario A: corpus balanceado y cuotas uniformes; B: corpus balanceado y cuotas diferentes; C: corpus desbalanceado y cuotas uniformes. Semillas experimentales: `42, 123, 2024, 7, 99`. Muestreo del corpus: semilla 42.
+
+| Nivel | Configuraciones |
+|---|---|
+| Baseline libre | K-Means++ |
+| Restringidos clásicos | KM-MILP, SCK1, CSCLP, HCAKC, K-MedoidsSC |
+| Propuesta LLM | LLM-KM-MILP y LLM-Greedy-KM, cada uno con Qwen y Gemma |
+
+Se obtienen 750 registros por embedder y 2250 en total (5 familias × 3 escenarios × 10 configuraciones × 5 semillas × 3 embedders). CSCLP y K-MedoidsSC se ejecutan una vez por escenario y sus resultados deterministas se replican en las filas de semillas: no constituyen ejecuciones independientes. Se validan 30 matrices de documentos y 300 de prototipos.
+
+## Estructura del repositorio
 
 ```text
-tesis-clustering-zeroshot-llm/
-│
-├── 📁 algoritmos_base/                    # Algoritmos base de referencia (sin guía semántica)
-│   ├── _common.py                         # Cálculo de métricas (ARI, AMI, NMI, Silhouette) y tabulación
-│   ├── csclp.py                           # Clustering espectral / propagación con programación lineal
-│   ├── hcakc.py                           # Clustering jerárquico aglomerativo con restricciones
-│   ├── km_milp.py                         # K-Means con asignación exacta mediante MILP
-│   ├── kmedoids.py                        # K-Medoids con asignación voraz ordenada (K-MedoidsSC)
-│   └── sck1_final.py                      # Programación lineal entera exacta de una pasada
-│
-├── 📁 algoritmos_llm/                     # Algoritmos propuestos guiados por prototipos Zero-Shot
-│   ├── llm_km_milp.py                     # Optimización exacta MILP (Solver HiGHS) inicializada con LLM
-│   └── llm_greedy_km.py                   # Heurística voraz capacitada con actualización continua
-│
-├── 📁 scripts/                            # Pipeline experimental reproducible por fases
-│   ├── 01_generar_embeddings_muestra.py   # Muestreo balanceado (500/clase) y extracción SBERT
-│   ├── 02_prototipos_llm.py               # Generación multi-semilla de prototipos (Qwen y Gemma)
-│   ├── 03_correr_experimentos.py          # Competencia experimental (3 niveles) y tiempos en TXT
-│   ├── 04_analisis_y_pruebas.py           # Estadísticas (Media ± Std), gráficas ARI y auditoría
-│   └── main.py                            # Orquestador general del pipeline
-│
-├── 📄 .env.example                        # Plantilla segura de variables de entorno
-├── 📄 .gitignore                          # Exclusión de credenciales, embeddings pesados y salidas
-├── 📄 requirements.txt                    # Dependencias exactas de Python
-└── 📄 README.md                           # Documentación principal
+algoritmos_base/                  # Métodos de referencia
+algoritmos_llm/                   # Métodos propuestos
+scripts/
+  01_generar_embeddings.py        # Corpus y embeddings
+  02_prototipos_llm.py             # Prototipos textuales y vectoriales
+  03_correr_experimentos.py        # Experimentos por embedder
+  04_analisis_y_pruebas.py          # Estadísticas y diagnósticos
+  05_generar_nuevos_embeddings.py  # Vectorización auxiliar y benchmark
+  06_comparar_embedders.py          # Comparación estadística
+  07_validar_embeddings.py          # Integridad de matrices
+  embedders_comunes.py             # Configuración compartida
+  main.py                          # Orquestador
+tests/prueba_embedders.py          # Smoke test
+.env.example
+.gitignore
+requirements.txt
+requirements_entorno_original.txt
+README.md
 ```
 
-> **Nota:** Las carpetas `datos_tesis/` y `resultados/` se generan automáticamente al correr los scripts y permanecen excluidas del control de versiones mediante `.gitignore`.
+`datos_tesis/`, `resultados/`, `.env`, caché y respaldos se excluyen de Git. Conservar localmente los corpus y prototipos originales para reproducir exactamente los experimentos: regenerar respuestas de LLM puede producir textos distintos.
 
----
+## Instalación
 
-## ⚔️ Niveles de Evaluación Algorítmica
+Entorno experimental: Windows 11, Python 3.14.3, PyTorch CPU, Intel Core i7-1165G7, 16 GB RAM. No se ha validado una instalación limpia en otras plataformas.
 
-Todos los métodos compiten sobre exactamente los mismos *embeddings* normalizados $X \in \mathbb{R}^{N \times 384}$ y cuotas $\zeta = [500, \dots, 500]$ a lo largo de **5 semillas** (`[42, 123, 2024, 7, 99]`):
-
-| Nivel | Categoría | Algoritmos | Naturaleza del Enfoque |
-| :---: | :--- | :--- | :--- |
-| **1** | **Baseline Libre** | `K-Means++` | Partición clásica sin restricciones de tamaño (referencia sin cuotas). |
-| **2** | **Restringido Clásico** | `KM-MILP` · `SCK1` · `CSCLP` · `HCAKC` · `K-MedoidsSC` | Optimización estricta de cardinalidad guiada solo por distancia geométrica o grafos. |
-| **3** | **Propuesta *Zero-Shot*** | **`LLM-KM-MILP`** · **`LLM-Greedy-KM`** | Inicialización semántica $C^{(0)}$ vía **Qwen 3.8 27B** y **Gemma 3 4B** + refinamiento iterativo capacitado. |
-
----
-
-## 📊 Datasets Benchmark
-
-| Dataset | Dominio Textual | Clases ($K$) | Cupo / Clase | Total ($N$) |
-| :--- | :--- | :---: | :---: | :---: |
-| **`ag_news_500`** | Noticias temáticas (*World, Sports, Business, Sci/Tech*) | 4 | 500 | 2,000 |
-| **`emotion_500`** | Reconocimiento de emociones en texto corto | 6 | 500 | 3,000 |
-| **`multiclass_sentiment_500`** | Análisis de polaridad multiclase | 3 | 500 | 1,500 |
-| **`sst5_500`** | Sentimiento de grano fino en reseñas cinematográficas | 5 | 500 | 2,500 |
-| **`yahoo_answers_500`** | Categorización temática de preguntas abiertas | 10 | 500 | 5,000 |
-
----
-
-## 🚀 Instalación y Ejecución
-
-### 1️⃣ Clonar e instalar dependencias
-```bash
-git clone https://github.com/TU_USUARIO/TU_REPOSITORIO.git
-cd TU_REPOSITORIO
-
+```powershell
 python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux / macOS:
-source .venv/bin/activate
-
-pip install -r requirements.txt
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+python -m pip check
+Copy-Item .env.example .env
 ```
 
-### 2️⃣ Configurar variables de entorno y Ollama
-Crea tu archivo `.env` a partir de `.env.example` y verifica que **Ollama** esté activo localmente para `gemma3:4b`:
+`requirements.txt` fija las dependencias principales según el entorno registrado; `requirements_entorno_original.txt` conserva el inventario completo, incluidos paquetes ajenos al proyecto. Para reproducir el entorno CPU, verificar la distribución de PyTorch instalada y utilizar el índice CPU oficial cuando corresponda. La instalación limpia aún requiere validación.
 
-```env
-GROQ_API_KEY=tu_api_key_de_groq_aqui
-OLLAMA_BASE_URL=http://localhost:11434/v1
-```
+Configurar `GROQ_API_KEY` en `.env` y disponer de Ollama activo en `http://localhost:11434/v1` si se necesitan generar nuevos prototipos.
 
-```bash
+```powershell
 ollama pull gemma3:4b
+python tests/prueba_embedders.py
 ```
 
-### 3️⃣ Ejecutar el pipeline completo
-```bash
-# Paso 1: Extraer embeddings fijos con Sentence-BERT
-python scripts/01_generar_embeddings_muestra.py
+La primera descarga de modelos y datasets requiere conexión. El módulo 04 utiliza la caché local para inferencia.
 
-# Paso 2: Generar prototipos Zero-Shot por semilla (Qwen y Gemma)
-python scripts/02_prototipos_llm.py
+## Ejecución
 
-# Paso 3: Correr experimentos comparativos multi-semilla
-python scripts/03_correr_experimentos.py
-
-# Paso 4: Generar tablas (Media ± Std), gráficas ARI y auditoría
-python scripts/04_analisis_y_pruebas.py
+```powershell
+# Revisar el plan sin ejecutar
+python scripts/main.py --modo completo --modo-04 todo --simular
+# Pipeline completo (puede sobrescribir resultados experimentales)
+python scripts/main.py --modo completo --modo-04 todo
+# Validar matrices existentes
+python scripts/main.py --modo validacion
+# Estadísticas sin repetir clustering
+python scripts/main.py --modo analisis
+# Inferencia para los tres modelos, ambos LLM y cinco semillas
+python scripts/04_analisis_y_pruebas.py --embedder todos --llm todos --modo inferencia
+# Piloto de clustering: AG News balanceado, escenario A
+python scripts/03_correr_experimentos.py --embedder e5_base --piloto
+# Piloto de vectorización
+python scripts/05_generar_nuevos_embeddings.py --embedder e5_base --piloto
 ```
 
-<details>
-<summary><b>📦 Ver archivos de salida generados en <code>resultados/</code></b></summary>
+`main.py --help` muestra todos los argumentos. El modo predeterminado es `analisis`, con estadísticas del módulo 04. Los modos completo, validación y comparación requieren los tres embedders. `--llm` solo selecciona diagnósticos del módulo 04. El módulo 05 no forma parte del pipeline habitual; permite medir vectorización de manera independiente.
 
-<br/>
+## Resultados
 
-* `metricas_consolidadas.csv` — Resultados completos por semilla, dataset y algoritmo.
-* `tabla_paper_mean_std.csv` — Tabla académica formateada (`Media ± Std`) lista para LaTeX/Word.
-* `comparativa_ari_ag_news.png` — Gráfica de ARI en dominio temático con barras de error.
-* `comparativa_ari_otros_datasets.png` — Gráfica ampliada en datasets subjetivos y multiclase.
-* `asignaciones_<dataset>_<llm>_<metodo>_s<seed>.csv` — Trazabilidad documento a documento (`MILP` y `Greedy`).
-* `tiempos_ejecucion.txt` — Bitácora cronológica de tiempos por módulo, semilla y modelo.
+Los CSV definitivos se almacenan en `resultados/<embedder>/metricas_consolidadas.csv`. El módulo 04 produce tablas, gráficas, auditorías, inferencias y asignaciones según el modo seleccionado. El módulo 06 guarda la comparación en `resultados/comparativa_embedders/`, con métricas ARI, AMI, NMI, Silhouette y tiempo, pruebas de Friedman, Wilcoxon pareado y corrección de Holm. Se agregan las observaciones por familia de dataset para obtener cinco bloques pareados, evitando tratar semillas y escenarios como observaciones independientes. Las pruebas son exploratorias: no se obtuvo significancia después de Holm; esto no demuestra equivalencia. El cumplimiento de cardinalidad se informa tanto en orden como ignorando permutaciones de identificadores de cluster.
 
-</details>
+Las bitácoras incluyen `resultados/tiempos_pipeline.txt`, tiempos de vectorización y tiempos por módulo. Los diagnósticos de inferencia y asignación del módulo 04 se centran en AG News balanceado; no son una evaluación adicional sobre todos los corpus.
 
----
+## Versiones
 
-## 🏷️ Evolución del Proyecto
+| Tag | Hito |
+|---|---|
+| v0.1–v0.5 | Prototipo, modularización, corpus multi-dataset y guía LLM |
+| v0.6 | Evaluación multi-semilla |
+| v0.6.1 | Normalización L2 explícita de centroides |
+| v0.7 | Escenarios A, B y C |
+| v0.8 | KM-MILP y HCAKC con cinco semillas |
+| v0.9 | Tres embedders, pilotos, tiempos y validación |
+| v0.10 (preparación) | Análisis estadístico, inferencia optimizada y orquestador |
 
-| Tag | Hito Principal |
-| :--- | :--- |
-| **`v0.1`** | Prototipo inicial de prueba de concepto sobre `ag_news` (100 docs) con Sentence-BERT y distancia coseno. |
-| **`v0.2`** | Refactorización modular del flujo y creación del orquestador inicial `main.py`. |
-| **`v0.3`** | Muestreo balanceado multi-dataset (500/clase) e integración del Módulo 2 *Zero-Shot* con LLMs. |
-| **`v0.4`** | Arquitectura desacoplada por capas (`algoritmos_base/` y `algoritmos_llm/`), integración de Qwen y Gemma. |
-| **`v0.5`** | Validación estricta del 100 % de prototipos del LLM (sin relleno sintético), auditoría $C^{(0)}$ e inferencia en vivo. |
-| **`v0.6`** | Evaluación experimental multi-semilla (`[42, 123, 2024, 7, 99]`), bitácora de tiempos, estadísticas ($\text{Media} \pm \text{Std}$) y gráficas por escala. |
-
----
-
-<div align="center">
-  <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0D9488,50:1E3A8A,100:0F172A&height=100&section=footer" width="100%" alt="Footer"/>
-</div>
-```
-
-### Cómo pasarlo a tu proyecto:
-1. Descarga o guarda el archivo `README.txt` en la raíz de tu repositorio `tesis-zeroshot-github/`.
-2. Renómbralo a **`README.md`** y cambia `TU_USUARIO/TU_REPOSITORIO` por la dirección real de tu GitHub.
-3. Súbelo con:
-   ```bash
-   git add README.md
-   git commit -m "docs: Mejora visual del README con banner, badges y diagrama Mermaid"
-   git push origin main
+<div align="center"><img src="https://capsule-render.vercel.app/api?type=waving&color=0:0D9488,50:1E3A8A,100:0F172A&height=100&section=footer" width="100%" alt="Footer"/></div>
