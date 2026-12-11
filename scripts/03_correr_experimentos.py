@@ -15,6 +15,7 @@ Compara:
   - LLM-Greedy-KM (Qwen 3.8 27B y Gemma 3 4B)
 """
 import os
+import argparse
 import sys
 import time
 from datetime import datetime
@@ -64,7 +65,7 @@ CUOTAS_DIFERENTES_POR_DS = {
 
 CARPETA_DATOS = ROOT_DIR / "datos_tesis"
 CARPETA_RESULTADOS = ROOT_DIR / "resultados"
-CARPETA_RESULTADOS.mkdir(parents=True, exist_ok=True)
+
 ARCHIVO_TIEMPOS = CARPETA_RESULTADOS / "tiempos_ejecucion.txt"
 
 
@@ -116,12 +117,35 @@ def registrar_fila(
 
 
 def main():
+    global CARPETA_RESULTADOS, ARCHIVO_TIEMPOS
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--embedder', choices=['sbert','e5_base','bge_large'], required=True)
+    parser.add_argument("--piloto", action="store_true", help="AG News, escenario A, cinco semillas")
+    args = parser.parse_args()
+    datasets = ["ag_news_500"] if args.piloto else DATASETS_EXPERIMENTOS
+    vector_dir = CARPETA_DATOS if args.embedder == 'sbert' else CARPETA_DATOS / 'embedders' / args.embedder
+    dim = {'sbert':384,'e5_base':768,'bge_large':1024}[args.embedder]
+    CARPETA_RESULTADOS = ROOT_DIR / 'resultados' / args.embedder
+    if args.piloto:
+        CARPETA_RESULTADOS = CARPETA_RESULTADOS / "piloto"
+    CARPETA_RESULTADOS.mkdir(parents=True, exist_ok=True)
+    ARCHIVO_TIEMPOS = CARPETA_RESULTADOS / 'tiempos_ejecucion.txt'
     t_global_ini = time.perf_counter()
+    registrar_tiempo("=== INICIO MÓDULO 3 | VALIDACIÓN ===")
+    for ds in datasets:
+        y = np.load(CARPETA_DATOS / 'labels' / f'labels_{ds}.npy')
+        x = np.load(vector_dir / 'embeddings' / f'embeddings_{ds}.npy')
+        assert x.shape == (len(y), dim) and np.isfinite(x).all()
+        for seed in SEMILLAS:
+            for llm in ('qwen','gemma'):
+                v = np.load(vector_dir / 'prototipos' / f'semilla_{seed}' / f'prototipos_{llm}_{ds}.npy')
+                assert v.shape == (len(np.unique(y)), dim) and np.isfinite(v).all()
+    registrar_tiempo(f"Validación inicial: {time.perf_counter()-t_global_ini:.4f} s")
     registrar_tiempo("=== INICIO MÓDULO 3: EXPERIMENTOS MULTI-SEMILLA Y MULTI-ESCENARIO (A, B, C) ===")
     resultados = []
 
-    for ds in DATASETS_EXPERIMENTOS:
-        emb_path = CARPETA_DATOS / "embeddings" / f"embeddings_{ds}.npy"
+    for ds in datasets:
+        emb_path = vector_dir / "embeddings" / f"embeddings_{ds}.npy"
         lbl_path = CARPETA_DATOS / "labels" / f"labels_{ds}.npy"
 
         if not (emb_path.exists() and lbl_path.exists()):
@@ -157,6 +181,9 @@ def main():
                 "B_Cuotas_Diferentes": target_diferente,
             }
 
+        if args.piloto:
+            escenarios = {"A_Balanceado": escenarios["A_Balanceado"]}
+
         # Matriz de distancia coseno única por dataset
         dist_mat = squareform(pdist(x_mat, metric="cosine"))
 
@@ -166,7 +193,6 @@ def main():
             print(f"************************************************************")
 
             # Algoritmos determinísticos sin semilla se calculan una vez por escenario
-            
             t0 = time.perf_counter()
             medoids = pam_kaufman_rousseeuw(dist_mat, k)
             res_kmed = sc_medoids(dist_mat, k, target, medoids)
@@ -190,17 +216,13 @@ def main():
                 t0 = time.perf_counter()
                 res_milp = clustering_with_size_constraints(x_mat, target, seed = seed, time_limit=60.0)
                 t_milp = time.perf_counter() - t0
-
+                
                 t0 = time.perf_counter()
-
                 pred_hcakc = hcakc_specified(
-                    x_mat,
-                    k,
-                    target,
+                    x_mat, k, target,
                     distance_method="cosine",
                     random_state=seed
                 )
-
                 t_hcakc = time.perf_counter() - t0
 
                 registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
@@ -217,7 +239,7 @@ def main():
                 registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "CSCLP", y_true, res_csclp["y_predict"], x_mat, dist_mat, t_csclp, target)
 
                 # --- NIVEL 3: PROPUESTA GUIADA POR LLM (Prototipos de la semilla actual) ---
-                carpeta_proto_seed = CARPETA_DATOS / "prototipos" / f"semilla_{seed}"
+                carpeta_proto_seed = vector_dir / "prototipos" / f"semilla_{seed}"
                 for llm_name in ["qwen", "gemma"]:
                     proto_path = carpeta_proto_seed / f"prototipos_{llm_name}_{ds}.npy"
                     if not proto_path.exists():
@@ -236,12 +258,14 @@ def main():
 
     df_final = pd.DataFrame(resultados)
     out_csv = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
+    assert len(df_final) == (50 if args.piloto else 750)
+    df_final.insert(0, "Embedder", args.embedder)
     df_final.to_csv(out_csv, index=False)
 
     dt_global = time.perf_counter() - t_global_ini
-    print(f"\n[★] EXPERIMENTOS MULTI-ESCENARIO (A, B, C) FINALIZADOS EN {dt_global:.2f} s.")
+    print(f"\n[★] EXPERIMENTOS FINALIZADOS EN {dt_global:.2f} s.")
     print(f"[★] Resultados guardados en: {out_csv}")
-    print(f"[★] Tiempos registrados en:5  {ARCHIVO_TIEMPOS}")
+    print(f"[★] Tiempos registrados en:  {ARCHIVO_TIEMPOS}")
     registrar_tiempo(f"=== FIN MÓDULO 3 | TIEMPO GLOBAL: {dt_global:.2f} s ===\n")
 
 

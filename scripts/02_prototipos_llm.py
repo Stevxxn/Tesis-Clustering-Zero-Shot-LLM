@@ -14,6 +14,7 @@ from datetime import datetime
 import numpy as np
 import torch
 from groq import Groq
+from pathlib import Path
 from openai import OpenAI
 from dotenv import load_dotenv
 from sentence_transformers import SentenceTransformer
@@ -134,6 +135,7 @@ def parsear_prototipos(texto_resp, k):
 
 def consultar_qwen_groq(client_groq, prompt, k, max_reintentos=3):
     """Consulta a Qwen en Groq exigiendo los k prototipos completos."""
+    texto_resp = ""
     for intento in range(1, max_reintentos + 1):
         try:
             t0 = time.perf_counter()
@@ -161,6 +163,7 @@ def consultar_qwen_groq(client_groq, prompt, k, max_reintentos=3):
 
 def consultar_gemma_local(client_ollama, prompt, k, max_reintentos=5):
     """Consulta a Gemma en Ollama sin forzar format='json' para evitar truncamientos."""
+    texto_resp = ""
     for intento in range(1, max_reintentos + 1):
         try:
             t0 = time.perf_counter()
@@ -196,117 +199,33 @@ def consultar_gemma_local(client_ollama, prompt, k, max_reintentos=5):
 
 
 def main():
-    t_global_inicio = time.perf_counter()
-    print("--- MÓDULO 2: PROTOTIPOS ZERO-SHOT POR SEMILLA (CORPUS FIJO) ---")
-    registrar_tiempo("=== INICIO MÓDULO 2: PROTOTIPOS ZERO-SHOT POR SEMILLA ===")
-
-    client_groq = Groq(api_key=GROQ_API_KEY)
-    client_ollama = OpenAI(base_url=OLLAMA_BASE_URL, api_key="ollama")
-
-    print(f"[*] Modelo 1 (Nube - Groq):    {MODELO_QWEN}")
-    print(f"[*] Modelo 2 (Local - Ollama): {MODELO_GEMMA}")
-    print(f"[*] Semillas de prototipos:    {SEMILLAS}")
-
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    print(f"[*] Cargando Sentence-BERT ('all-MiniLM-L6-v2') en {device.upper()}...")
-    modelo_sbert = SentenceTransformer('all-MiniLM-L6-v2', device=device)
-
+    import argparse
+    from embedders_comunes import ROOT, MODELOS, seleccion, carpeta, vectorizar
+    p=argparse.ArgumentParser(); p.add_argument('--embedder',choices=[*MODELOS,'todos'],default='sbert'); args=p.parse_args()
+    os.chdir(ROOT.parent); load_dotenv(); inicio=time.perf_counter(); trabajos=[]; clientes={}
     for seed in SEMILLAS:
-        t_seed_inicio = time.perf_counter()
-        carpeta_prototipos = os.path.join(CARPETA_BASE, "prototipos", f"semilla_{seed}")
-        os.makedirs(carpeta_prototipos, exist_ok=True)
-
-        print(f"\n##########################################################")
-        print(f"### GENERANDO PROTOTIPOS SEMILLA {seed} -> {carpeta_prototipos}")
-        print(f"##########################################################")
-
-        rng = np.random.default_rng(seed)
-
-        for nombre_ds in DATASETS_NOMBRES:
-            txt_path = os.path.join(CARPETA_BASE, "textos", f"textos_{nombre_ds}.json")
-            lbl_path = os.path.join(CARPETA_BASE, "labels", f"labels_{nombre_ds}.npy")
-
-            if not (os.path.exists(txt_path) and os.path.exists(lbl_path)):
-                print(f"\n[!] Saltando '{nombre_ds}': No se encontraron archivos en '{CARPETA_BASE}/'.")
-                continue
-
-            print(f"\n==========================================")
-            print(f"[*] Semilla {seed} | Dataset: {nombre_ds}")
-
-            with open(txt_path, "r", encoding="utf-8") as f:
-                textos = json.load(f)
-            etiquetas = np.load(lbl_path)
-
-            k = len(np.unique(etiquetas))
-            print(f"[*] Número de clústeres objetivo (k): {k}")
-
-            # Submuestra diferente por semilla sobre el mismo corpus fijo
-            n_sample = min(NUM_DOCS_MUESTRA_LLM, len(textos))
-            indices = rng.choice(len(textos), size=n_sample, replace=False)
-            muestra_llm = [textos[i] for i in indices]
-
-            prompt = construir_prompt_zero_shot(muestra_llm, k)
-
-            # --- 1. QWEN (GROQ) ---
-            out_qwen_npy = os.path.join(carpeta_prototipos, f"prototipos_qwen_{nombre_ds}.npy")
-            out_qwen_json = os.path.join(carpeta_prototipos, f"prototipos_qwen_{nombre_ds}.json")
-
-            if os.path.exists(out_qwen_npy) and os.path.exists(out_qwen_json):
-                print("[➔] Prototipos QWEN YA EXISTEN. Omitiendo...")
-            else:
-                try:
-                    print(f"[*] Consultando QWEN ({MODELO_QWEN})...")
-                    desc_qwen, raw_qwen, t_qwen = consultar_qwen_groq(client_groq, prompt, k)
-                    t_emb_ini = time.perf_counter()
-                    emb_qwen = modelo_sbert.encode(desc_qwen, normalize_embeddings=True, convert_to_numpy=True)
-                    t_total_qwen = t_qwen + (time.perf_counter() - t_emb_ini)
-
-                    np.save(out_qwen_npy, emb_qwen)
-                    with open(out_qwen_json, "w", encoding="utf-8") as f:
-                        json.dump(raw_qwen, f, indent=2, ensure_ascii=False)
-                    print(f"[✓] QWEN listo en {t_total_qwen:.2f} s | Matriz: {emb_qwen.shape}")
-                    registrar_tiempo(
-                        f"Módulo 2 | Semilla {seed} | {nombre_ds} | QWEN: {t_total_qwen:.2f} s (LLM: {t_qwen:.2f} s)"
-                    )
-                except Exception as e:
-                    print(f"[X] Error en QWEN para {nombre_ds} (semilla {seed}): {e}")
-                    registrar_tiempo(f"Módulo 2 | Semilla {seed} | {nombre_ds} | QWEN: ERROR ({e})")
-
-            # --- 2. GEMMA (OLLAMA LOCAL) ---
-            out_gemma_npy = os.path.join(carpeta_prototipos, f"prototipos_gemma_{nombre_ds}.npy")
-            out_gemma_json = os.path.join(carpeta_prototipos, f"prototipos_gemma_{nombre_ds}.json")
-
-            if os.path.exists(out_gemma_npy) and os.path.exists(out_gemma_json):
-                print("[➔] Prototipos GEMMA YA EXISTEN. Omitiendo...")
-            else:
-                try:
-                    print(f"[*] Consultando GEMMA LOCAL ({MODELO_GEMMA})...")
-                    desc_gemma, raw_gemma, t_gemma = consultar_gemma_local(client_ollama, prompt, k)
-                    t_emb_ini = time.perf_counter()
-                    emb_gemma = modelo_sbert.encode(desc_gemma, normalize_embeddings=True, convert_to_numpy=True)
-                    t_total_gemma = t_gemma + (time.perf_counter() - t_emb_ini)
-
-                    np.save(out_gemma_npy, emb_gemma)
-                    with open(out_gemma_json, "w", encoding="utf-8") as f:
-                        json.dump(raw_gemma, f, indent=2, ensure_ascii=False)
-                    print(f"[✓] GEMMA listo en {t_total_gemma:.2f} s | Matriz: {emb_gemma.shape}")
-                    registrar_tiempo(
-                        f"Módulo 2 | Semilla {seed} | {nombre_ds} | GEMMA: {t_total_gemma:.2f} s (LLM: {t_gemma:.2f} s)"
-                    )
-                except Exception as e:
-                    print(f"[X] Error en GEMMA para {nombre_ds} (semilla {seed}): {e}")
-                    registrar_tiempo(f"Módulo 2 | Semilla {seed} | {nombre_ds} | GEMMA: ERROR ({e})")
-
-        dt_seed = time.perf_counter() - t_seed_inicio
-        print(f"\n[★] Semilla {seed} completada en {dt_seed:.2f} s")
-        registrar_tiempo(f"Módulo 2 | TOTAL Semilla {seed}: {dt_seed:.2f} s")
-
-    t_global = time.perf_counter() - t_global_inicio
-    print("\n==========================================")
-    print(f"--- MÓDULO 2 FINALIZADO EN {t_global:.2f} SEGUNDOS ---")
-    print("==========================================")
-    registrar_tiempo(f"=== FIN MÓDULO 2 | TIEMPO GLOBAL: {t_global:.2f} s ===\n")
-
-
-if __name__ == "__main__":
-    main()
+        rng=np.random.default_rng(seed)
+        for nombre in DATASETS_NOMBRES:
+            textos=json.loads((ROOT/'textos'/f'textos_{nombre}.json').read_text(encoding='utf-8'))
+            y=np.load(ROOT/'labels'/f'labels_{nombre}.npy',allow_pickle=False); k=len(np.unique(y))
+            if len(textos)!=len(y): raise ValueError(nombre)
+            muestra=[textos[i] for i in rng.choice(len(textos),size=min(NUM_DOCS_MUESTRA_LLM,len(textos)),replace=False)]
+            prompt=construir_prompt_zero_shot(muestra,k)
+            for llm in ('qwen','gemma'):
+                rel = Path('prototipos') / f'semilla_{seed}' / f'prototipos_{llm}_{nombre}'
+                path=(ROOT/rel).with_suffix('.json'); path.parent.mkdir(parents=True,exist_ok=True)
+                if not path.exists():
+                    if any((carpeta(m)/rel).with_suffix('.npy').exists() for m in MODELOS): raise RuntimeError(f'JSON ausente con vectores existentes: {path}')
+                    if llm not in clientes:
+                        clientes[llm]=Groq(api_key=os.environ.get('GROQ_API_KEY')) if llm=='qwen' else OpenAI(base_url=OLLAMA_BASE_URL,api_key='ollama')
+                    _,raw,t=(consultar_qwen_groq if llm=='qwen' else consultar_gemma_local)(clientes[llm],prompt,k)
+                    tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(raw,ensure_ascii=False,indent=2),encoding='utf-8'); tmp.replace(path)
+                    registrar_tiempo(f'Módulo 2 | {rel} | LLM: {t:.6f} s')
+                raw=json.loads(path.read_text(encoding='utf-8'))
+                desc=[str(r['description']).strip() for r in raw]
+                if len(desc)!=k or not all(desc): raise ValueError(f'Prototipos inválidos: {path}')
+                trabajos.append((desc,rel))
+    for m in seleccion(args.embedder):
+        vectorizar(m,[(desc,(carpeta(m)/rel).with_suffix('.npy')) for desc,rel in trabajos],registrar_tiempo)
+    registrar_tiempo(f'Módulo 2 | TOTAL: {time.perf_counter()-inicio:.6f} s')
+if __name__=='__main__': main()

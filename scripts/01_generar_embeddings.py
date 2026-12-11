@@ -112,155 +112,34 @@ def obtener_muestra_por_cuotas(textos, etiquetas, cuotas_por_clase, seed=42):
     return textos_muestra, etiquetas_muestra
 
 
-def procesar_y_guardar_variante(
-    modelo_sbert,
-    textos_completos,
-    etiquetas_completas,
-    nombre_salida,
-    cuotas,
-    seed=42,
-):
-    """Genera y guarda textos, etiquetas y embeddings normalizados L2 para una variante."""
-    emb_path = os.path.join("datos_tesis", "embeddings", f"embeddings_{nombre_salida}.npy")
-    lbl_path = os.path.join("datos_tesis", "labels", f"labels_{nombre_salida}.npy")
-    txt_path = os.path.join("datos_tesis", "textos", f"textos_{nombre_salida}.json")
-
-    if os.path.exists(emb_path) and os.path.exists(lbl_path) and os.path.exists(txt_path):
-        print(f"[➔] Archivos YA EXISTEN para '{nombre_salida}'. Omitiendo...")
-        return
-
-    textos_muestra, etiquetas_muestra = obtener_muestra_por_cuotas(
-        textos_completos,
-        etiquetas_completas,
-        cuotas_por_clase=cuotas,
-        seed=seed,
-    )
-
-    print(f"[*] Total de instancias en '{nombre_salida}': {len(textos_muestra):,}")
-
-    np.save(lbl_path, etiquetas_muestra)
-    with open(txt_path, "w", encoding="utf-8") as f:
-        json.dump(textos_muestra, f, ensure_ascii=False)
-
-    t_inicio = time.perf_counter()
-    embeddings = modelo_sbert.encode(
-        textos_muestra,
-        batch_size=512,
-        show_progress_bar=True,
-        normalize_embeddings=True,
-        convert_to_numpy=True,
-    )
-    t_fin = time.perf_counter()
-    np.save(emb_path, embeddings)
-
-    print(f"[✓] Guardado: {emb_path} | Forma: {embeddings.shape}")
-    duracion = t_fin - t_inicio
-    registrar_tiempo(f"Módulo 1 | {nombre_salida} | Forma {embeddings.shape}: {duracion:.2f} s")
-    print(f"[✓] Tiempo codificación '{nombre_salida}': {t_fin - t_inicio:.2f} s")
-
-
 def main():
-    tiempo_total_inicio = time.perf_counter()
-    registrar_tiempo(f"=== INICIO MÓDULO 1: GENERACIÓN DE EMBEDDINGS (MODO: {MODO_MUESTREO.upper()}) ===")
-    print(f"--- GENERACIÓN DE EMBEDDINGS | BLOQUE: {TIER_SELECCIONADO.upper()} | MODO: {MODO_MUESTREO.upper()} ---")
-
-    if TIER_SELECCIONADO == "todos":
-        lista_datasets = (
-            DATASETS_POR_TAMANO["pequenos"]
-            + DATASETS_POR_TAMANO["medianos"]
-            + DATASETS_POR_TAMANO["gigantes"]
-        )
-    elif TIER_SELECCIONADO in DATASETS_POR_TAMANO:
-        lista_datasets = DATASETS_POR_TAMANO[TIER_SELECCIONADO]
-    else:
-        print(f"[X] Error: '{TIER_SELECCIONADO}' no es válido.")
-        return
-
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"[*] Dispositivo detectado: {device.upper()}\n")
-
-    print("[*] Cargando modelo Sentence-BERT ('all-MiniLM-L6-v2')...")
-    modelo_sbert = SentenceTransformer("all-MiniLM-L6-v2", device=device)
-
-    for sub in ["embeddings", "labels", "textos"]:
-        os.makedirs(os.path.join("datos_tesis", sub), exist_ok=True)
-
-    for cfg in lista_datasets:
-        repo = cfg["repo"]
-        col_text = cfg["col_text"]
-        col_label = cfg["col_label"]
-        k_clases = len(cfg["cuotas_desb"])
-
-        # Verificar de antemano si ya existen todas las variantes pedidas para no descargar el dataset innecesariamente
-        pendientes = []
-        if MODO_MUESTREO in ("balanceado", "ambos"):
-            pendientes.append((cfg["name"], [MUESTRAS_POR_CLASE] * k_clases))
-        if MODO_MUESTREO in ("desbalanceado", "ambos"):
-            pendientes.append((cfg["name_desb"], cfg["cuotas_desb"]))
-
-        faltantes = [
-            (nom, cuo)
-            for nom, cuo in pendientes
-            if not (
-                os.path.exists(os.path.join("datos_tesis", "embeddings", f"embeddings_{nom}.npy"))
-                and os.path.exists(os.path.join("datos_tesis", "labels", f"labels_{nom}.npy"))
-                and os.path.exists(os.path.join("datos_tesis", "textos", f"textos_{nom}.json"))
-            )
-        ]
-
-        print(f"\n==========================================")
-        print(f"[*] Dataset: {repo}")
-
-        if not faltantes:
-            print(f"[➔] Todas las variantes pedidas ya existen para '{repo}'. Omitiendo descarga...")
-            continue
-
-        try:
-            ds_dict = load_dataset(repo)
-            particiones = list(ds_dict.keys())
-
-            splits_a_unir = [ds_dict[k] for k in particiones if k != "unsupervised"]
-            ds_completo = concatenate_datasets(splits_a_unir)
-
-            if col_text not in ds_completo.column_names:
-                posibles = [
-                    c for c in ds_completo.column_names
-                    if c in ["text", "sentence", "review_text", "content", "question_title"]
-                ]
-                col_text = posibles[0] if posibles else col_text
-
-            if col_label not in ds_completo.column_names:
-                posibles_lbl = [
-                    c for c in ds_completo.column_names
-                    if c in ["label", "labels", "topic", "l1", "sentiment"]
-                ]
-                col_label = posibles_lbl[0] if posibles_lbl else col_label
-
-            textos_completos = [t if t is not None else "" for t in ds_completo[col_text]]
-            etiquetas_completas = np.array(ds_completo[col_label])
-
-            for nombre_salida, cuotas in pendientes:
-                procesar_y_guardar_variante(
-                    modelo_sbert=modelo_sbert,
-                    textos_completos=textos_completos,
-                    etiquetas_completas=etiquetas_completas,
-                    nombre_salida=nombre_salida,
-                    cuotas=cuotas,
-                    seed=SEMILLA,
-                )
-
-        except Exception as e:
-            print(f"[X] Error al procesar {repo}: {e}")
-
-    tiempo_total = time.perf_counter() - tiempo_total_inicio
-    minutos = int(tiempo_total // 60)
-    segundos = tiempo_total % 60
-
-    print("\n==========================================")
-    print(f"--- BLOQUE '{TIER_SELECCIONADO.upper()}' FINALIZADO ---")
-    print(f"[⏱] TIEMPO TOTAL DE EJECUCIÓN DEL SCRIPT: {tiempo_total:.2f} segundos ({minutos} min {segundos:.2f} s)")
-    print("==========================================")
-
-
-if __name__ == "__main__":
-    main()
+    import argparse
+    from embedders_comunes import ROOT, MODELOS, seleccion, carpeta, vectorizar
+    p=argparse.ArgumentParser(); p.add_argument('--embedder',choices=[*MODELOS,'todos'],default='sbert'); args=p.parse_args()
+    os.chdir(ROOT.parent)
+    inicio=time.perf_counter(); corpus={}
+    for sub in ('textos','labels'): (ROOT/sub).mkdir(parents=True,exist_ok=True)
+    configs=[c for grupo in DATASETS_POR_TAMANO.values() for c in grupo] if TIER_SELECCIONADO=='todos' else DATASETS_POR_TAMANO[TIER_SELECCIONADO]
+    for cfg in configs:
+        variantes=[]
+        if MODO_MUESTREO in ('balanceado','ambos'): variantes.append((cfg['name'],[MUESTRAS_POR_CLASE]*len(cfg['cuotas_desb'])))
+        if MODO_MUESTREO in ('desbalanceado','ambos'): variantes.append((cfg['name_desb'],cfg['cuotas_desb']))
+        fuente=None
+        for nombre,cuotas in variantes:
+            txt=ROOT/'textos'/f'textos_{nombre}.json'; lbl=ROOT/'labels'/f'labels_{nombre}.npy'
+            if txt.exists()!=lbl.exists(): raise RuntimeError(f'Corpus incompleto: {nombre}; restaurar respaldo')
+            if not txt.exists():
+                if any((carpeta(m)/'embeddings'/f'embeddings_{nombre}.npy').exists() for m in MODELOS) or any((ROOT/'prototipos').glob(f'semilla_*/prototipos_*_{nombre}.*')): raise RuntimeError(f'Corpus ausente con derivados existentes: {nombre}')
+                if fuente is None:
+                    ds=load_dataset(cfg['repo']); ds=concatenate_datasets([ds[k] for k in ds if k!='unsupervised'])
+                    fuente=([t if t is not None else '' for t in ds[cfg['col_text']]],np.array(ds[cfg['col_label']]))
+                textos,y=obtener_muestra_por_cuotas(*fuente,cuotas,seed=SEMILLA)
+                if len(y)!=sum(cuotas): raise ValueError(f'Cuotas incompletas: {nombre}')
+                txt.write_text(json.dumps(textos,ensure_ascii=False),encoding='utf-8'); np.save(lbl,y)
+            textos=json.loads(txt.read_text(encoding='utf-8')); y=np.load(lbl,allow_pickle=False)
+            if len(textos)!=len(y) or np.unique(y,return_counts=True)[1].tolist()!=list(cuotas): raise ValueError(f'Corpus incompatible: {nombre}')
+            corpus[nombre]=textos
+    for m in seleccion(args.embedder):
+        vectorizar(m,[(t,carpeta(m)/'embeddings'/f'embeddings_{n}.npy') for n,t in corpus.items()],registrar_tiempo)
+    registrar_tiempo(f'Módulo 1 | TOTAL: {time.perf_counter()-inicio:.6f} s')
+if __name__=='__main__': main()

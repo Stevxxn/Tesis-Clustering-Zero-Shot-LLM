@@ -1,12 +1,21 @@
+
+# Archivos temporales de Python
 __pycache__/
 *.pyc
 .venv/
 venv/
 
+# Credenciales
 .env
 
+# Datos y resultados experimentales
 datos_tesis/
 embeddings_salida/
 resultados/
 *.npy
 *.json
+
+# Respaldos y cache
+*.bak
+*.zip
+cache/
