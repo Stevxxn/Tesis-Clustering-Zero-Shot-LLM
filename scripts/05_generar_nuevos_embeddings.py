@@ -1,5 +1,7 @@
 """Reutiliza corpus y descripciones originales; no consulta LLMs."""
 import argparse
+import subprocess
+import sys
 import csv
 from datetime import datetime
 from uuid import uuid4
@@ -9,12 +11,9 @@ import time
 from pathlib import Path
 import numpy as np
 import torch
-from sentence_transformers import SentenceTransformer
+from embedders_comunes import MODELOS
 
 ROOT = Path(__file__).resolve().parents[1] / 'datos_tesis'
-MODELOS = {'sbert': ('sentence-transformers/all-MiniLM-L6-v2', 384, 32, ''),
-           'e5_base': ('intfloat/e5-base-v2', 768, 16, 'query: '),
-           'bge_large': ('BAAI/bge-large-en-v1.5', 1024, 8, '')}
 DATASETS = [f'{d}_{s}' for d in ('ag_news','emotion','multiclass_sentiment','sst5','yahoo_answers') for s in ('500','desb')]
 SEMILLAS = [42,123,2024,7,99]
 
@@ -24,14 +23,19 @@ def leer(p):
 def main():
     global_start = time.perf_counter()
     p = argparse.ArgumentParser()
-    p.add_argument('--embedder', choices=MODELOS, required=True)
+    p.add_argument('--embedder', choices=[*MODELOS, "todos"], required=True)
     p.add_argument('--piloto', action='store_true')
     args = p.parse_args()
+    if args.embedder == 'todos':
+        for m in MODELOS:
+            cmd = [sys.executable, '-u', str(Path(__file__).resolve()), '--embedder', m]
+            if args.piloto: cmd.append('--piloto')
+            subprocess.run(cmd, check=True)
+        print(f'Tiempo global benchmarking: {time.perf_counter()-global_start:.3f} s', flush=True)
+        return
     torch.set_num_threads(4)
     repo, dim, batch, prefix = MODELOS[args.embedder]
-    out = ROOT.parent / 'resultados' / args.embedder
-    if args.embedder == 'sbert':
-        out = out / 'benchmark_vectorizacion'
+    out = ROOT.parent / 'resultados' / 'v0.11' / args.embedder / 'benchmark_vectorizacion'
     out.mkdir(parents=True, exist_ok=True)
     run_id = uuid4().hex
     mode = 'piloto' if args.piloto else 'completo'
@@ -60,14 +64,14 @@ def main():
         ejecutar(args, repo, dim, batch, prefix, record)
 
 def ejecutar(args, repo, dim, batch, prefix, record):
+    from sentence_transformers import SentenceTransformer
     t = time.perf_counter()
     model = SentenceTransformer(repo, device='cpu', local_files_only=True)
     record('carga',repo,time.perf_counter()-t)
-    dest = ROOT / 'embedders' / args.embedder
-    if args.embedder == 'sbert':
-        dest = ROOT / 'embedders' / 'sbert_benchmark'
-    # SBERT de referencia permanece intacto; se guardan copias para medir el mismo flujo.
+    dest = ROOT / 'benchmark_v0.11' / args.embedder
+    matrices = vectores = 0
     def encode(texts, path=None, name=None):
+        nonlocal matrices, vectores
         t = time.perf_counter()
         x = model.encode([prefix + s for s in texts], batch_size=batch, normalize_embeddings=True, show_progress_bar=True, convert_to_numpy=True)
         elapsed = time.perf_counter()-t
@@ -75,6 +79,8 @@ def ejecutar(args, repo, dim, batch, prefix, record):
         assert np.isfinite(x).all() and np.allclose(np.linalg.norm(x,axis=1),1,atol=1e-5)
         print(f'{len(texts)} textos | {x.shape} | {elapsed:.3f} s | {len(texts)/elapsed:.2f} docs/s', flush=True)
         record('vectorizacion', name or str(path.relative_to(dest)), elapsed, len(texts))
+        matrices += 1
+        vectores += len(texts)
         if path is not None:
             path.parent.mkdir(parents=True,exist_ok=True)
             tmp = path.with_suffix('.tmp.npy')
@@ -93,9 +99,13 @@ def ejecutar(args, repo, dim, batch, prefix, record):
         for seed in SEMILLAS:
             for llm in ('qwen','gemma'):
                 name = f'prototipos_{llm}_{ds}'
-                rel = Path('prototipos')/f'semilla_{seed}'
-                raw = leer(ROOT/rel/(name+'.json'))
-                assert len(raw)==k
-                encode([str(r['description']).strip() for r in raw],dest/rel/(name+'.npy'))
+                for variante in ('prototipos','prototipos_sin_rol'):
+                    rel = Path(variante)/f'semilla_{seed}'
+                    raw = leer(ROOT/rel/(name+'.json'))
+                    assert len(raw)==k
+                    encode([str(r['description']).strip() for r in raw],dest/rel/(name+'.npy'))
+    if (matrices, vectores) != (210,29120):
+        raise ValueError(f'Benchmark incompleto: {matrices} matrices, {vectores} vectores')
+    print(f'[OK] {args.embedder}: {matrices} matrices, {vectores} vectores', flush=True)
 if __name__=='__main__':
     main()

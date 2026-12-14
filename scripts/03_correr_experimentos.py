@@ -103,29 +103,43 @@ def registrar_fila(
         "K": len(target),
         "ARI": round(metrics["ARI"], 4),
         "AMI": round(metrics["AMI"], 4),
-        "NMI": round(metrics["NMI"], 4),
         "Silhouette": round(metrics["Silhouette_mean"], 4),
         "Tiempo_s": round(exec_time, 4),
         "Distribucion_Real": str(dist_real.tolist()),
         "Cardinalidad_Objetivo": str(target.tolist()),
         "Cardinalidad_Obtenida": str(card_pred.tolist()),
     })
-    print(f"  [✓] {algoritmo:<24} | ARI: {metrics['ARI']:.4f} | NMI: {metrics['NMI']:.4f} | Sil: {metrics['Silhouette_mean']:.4f} | {exec_time:.2f}s")
+    print(f"  [✓] {algoritmo:<24} | ARI: {metrics['ARI']:.4f} | AMI: {metrics['AMI']:.4f} | Sil: {metrics['Silhouette_mean']:.4f} | {exec_time:.2f}s")
     registrar_tiempo(
-        f"Módulo 3 | {escenario} | Semilla {semilla} | {dataset_name} | {algoritmo}: {exec_time:.4f} s (ARI={metrics['ARI']:.4f}, NMI={metrics['NMI']:.4f})"
+        f"Módulo 3 | {escenario} | Semilla {semilla} | {dataset_name} | {algoritmo}: {exec_time:.4f} s (ARI={metrics['ARI']:.4f}, AMI={metrics['AMI']:.4f})"
     )
 
 
 def main():
     global CARPETA_RESULTADOS, ARCHIVO_TIEMPOS
     parser = argparse.ArgumentParser()
-    parser.add_argument('--embedder', choices=['sbert','e5_base','bge_large'], required=True)
+    parser.add_argument('--embedder', choices=['sbert','e5_base','bge_large','todos'], required=True)
     parser.add_argument("--piloto", action="store_true", help="AG News, escenario A, cinco semillas")
+    parser.add_argument("--desde-cero", action="store_true", help="Recalcular también las configuraciones originales")
     args = parser.parse_args()
+    if args.embedder == 'todos':
+        import subprocess
+        inicio_total = time.perf_counter()
+        for modelo in ('sbert', 'e5_base', 'bge_large'):
+            print(f'\n[EMBEDDER] {modelo}', flush=True)
+            comando = [sys.executable, '-u', str(Path(__file__).resolve()), '--embedder', modelo]
+            if args.piloto:
+                comando.append('--piloto')
+            if args.desde_cero:
+                comando.append('--desde-cero')
+            subprocess.run(comando, cwd=ROOT_DIR, check=True)
+        print(f'\n[FIN] Todos los embedders | {time.perf_counter()-inicio_total:.2f} s', flush=True)
+        return
     datasets = ["ag_news_500"] if args.piloto else DATASETS_EXPERIMENTOS
     vector_dir = CARPETA_DATOS if args.embedder == 'sbert' else CARPETA_DATOS / 'embedders' / args.embedder
     dim = {'sbert':384,'e5_base':768,'bge_large':1024}[args.embedder]
-    CARPETA_RESULTADOS = ROOT_DIR / 'resultados' / args.embedder
+    origen = ROOT_DIR / 'resultados' / args.embedder / 'metricas_consolidadas.csv'
+    CARPETA_RESULTADOS = ROOT_DIR / 'resultados' / 'v0.11' / args.embedder
     if args.piloto:
         CARPETA_RESULTADOS = CARPETA_RESULTADOS / "piloto"
     CARPETA_RESULTADOS.mkdir(parents=True, exist_ok=True)
@@ -138,11 +152,26 @@ def main():
         assert x.shape == (len(y), dim) and np.isfinite(x).all()
         for seed in SEMILLAS:
             for llm in ('qwen','gemma'):
-                v = np.load(vector_dir / 'prototipos' / f'semilla_{seed}' / f'prototipos_{llm}_{ds}.npy')
-                assert v.shape == (len(np.unique(y)), dim) and np.isfinite(v).all()
+                for directorio in ('prototipos', 'prototipos_sin_rol'):
+                    v = np.load(vector_dir / directorio / f'semilla_{seed}' / f'prototipos_{llm}_{ds}.npy')
+                    assert v.shape == (len(np.unique(y)), dim) and np.isfinite(v).all()
     registrar_tiempo(f"Validación inicial: {time.perf_counter()-t_global_ini:.4f} s")
     registrar_tiempo("=== INICIO MÓDULO 3: EXPERIMENTOS MULTI-SEMILLA Y MULTI-ESCENARIO (A, B, C) ===")
     resultados = []
+    anteriores = None
+    if not args.desde_cero:
+        anteriores = pd.read_csv(origen)
+        claves = ['Dataset', 'Escenario', 'Semilla', 'Algoritmo']
+        assert len(anteriores) == 750 and not anteriores.duplicated(claves).any()
+        assert anteriores['Embedder'].eq(args.embedder).all()
+        assert set(anteriores['Semilla']) == set(SEMILLAS)
+        assert np.isfinite(anteriores[['ARI','AMI','Silhouette','Tiempo_s']].to_numpy()).all()
+        anteriores = anteriores.drop(columns=['NMI'], errors='ignore')
+        if args.piloto:
+            anteriores = anteriores[(anteriores.Dataset == 'ag_news_500') & (anteriores.Escenario == 'A_Balanceado')]
+        assert len(anteriores) == (50 if args.piloto else 750)
+        print(f'[REUTILIZACION] {len(anteriores)} registros v0.10', flush=True)
+
 
     for ds in datasets:
         emb_path = vector_dir / "embeddings" / f"embeddings_{ds}.npy"
@@ -192,75 +221,102 @@ def main():
             print(f"ESCENARIO: {nombre_escenario} | Real: {dist_real.tolist()} | Cuotas: {target.tolist()}")
             print(f"************************************************************")
 
-            # Algoritmos determinísticos sin semilla se calculan una vez por escenario
-            t0 = time.perf_counter()
-            medoids = pam_kaufman_rousseeuw(dist_mat, k)
-            res_kmed = sc_medoids(dist_mat, k, target, medoids)
-            t_kmed = time.perf_counter() - t0
+            if args.desde_cero:
+                # Algoritmos determinísticos sin semilla se calculan una vez por escenario
+                t0 = time.perf_counter()
+                medoids = pam_kaufman_rousseeuw(dist_mat, k)
+                res_kmed = sc_medoids(dist_mat, k, target, medoids)
+                t_kmed = time.perf_counter() - t0
 
-            t0 = time.perf_counter()
-            df_tmp = pd.DataFrame(x_mat)
-            df_tmp["class"] = y_true
-            res_csclp = run_csclp_algo(df_tmp, target.tolist(), dist_method="cosine")
-            t_csclp = time.perf_counter() - t0
+                t0 = time.perf_counter()
+                df_tmp = pd.DataFrame(x_mat)
+                df_tmp["class"] = y_true
+                res_csclp = run_csclp_algo(df_tmp, target.tolist(), dist_method="cosine")
+                t_csclp = time.perf_counter() - t0
 
             for seed in SEMILLAS:
                 print(f"\n--- {ds} | {nombre_escenario} | SEMILLA {seed} ---")
 
-                # --- NIVEL 1: BASELINE SIN RESTRICCIONES (Varía por semilla) ---
-                t0 = time.perf_counter()
-                km_pred = KMeans(n_clusters=k, n_init=10, random_state=seed).fit_predict(x_mat) + 1
-                registrar_fila(resultados, nombre_escenario, seed, ds, "1_Baseline", "K-Means++ (Sin Restric.)", y_true, km_pred, x_mat, dist_mat, time.perf_counter() - t0, target)
+                if anteriores is not None:
+                    bloque = anteriores[(anteriores.Dataset == ds) & (anteriores.Escenario == nombre_escenario) & (anteriores.Semilla == seed)]
+                    assert len(bloque) == 10
+                    esperados = {'K-Means++ (Sin Restric.)','KM-MILP','SCK1','K-MedoidsSC','HCAKC','CSCLP'} | {f'{metodo} ({llm})' for metodo in ['LLM-Greedy-KM','LLM-KM-MILP'] for llm in ['QWEN','GEMMA']}
+                    assert set(bloque.Algoritmo) == esperados
+                    import ast
+                    for fila in bloque.to_dict('records'):
+                        assert fila['N'] == len(x_mat) and fila['K'] == k
+                        assert ast.literal_eval(fila['Distribucion_Real']) == dist_real.tolist()
+                        assert ast.literal_eval(fila['Cardinalidad_Objetivo']) == target.tolist()
+                        fila.pop('Embedder')
+                        fila['Prompt'] = 'con_rol' if fila['Algoritmo'].startswith('LLM-') else 'no_aplica'
+                        fila['Origen'] = 'v0.10'
+                        resultados.append(fila)
+                else:
+                    # --- NIVEL 1: BASELINE SIN RESTRICCIONES (Varía por semilla) ---
+                    t0 = time.perf_counter()
+                    km_pred = KMeans(n_clusters=k, n_init=10, random_state=seed).fit_predict(x_mat) + 1
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "1_Baseline", "K-Means++ (Sin Restric.)", y_true, km_pred, x_mat, dist_mat, time.perf_counter() - t0, target)
 
-                # --- NIVEL 2: ALGORITMOS DEL REPOSITORIO (SIN LLM) ---
-                t0 = time.perf_counter()
-                res_milp = clustering_with_size_constraints(x_mat, target, seed = seed, time_limit=60.0)
-                t_milp = time.perf_counter() - t0
+                    # --- NIVEL 2: ALGORITMOS DEL REPOSITORIO (SIN LLM) ---
+                    t0 = time.perf_counter()
+                    res_milp = clustering_with_size_constraints(x_mat, target, seed = seed, time_limit=60.0)
+                    t_milp = time.perf_counter() - t0
                 
-                t0 = time.perf_counter()
-                pred_hcakc = hcakc_specified(
-                    x_mat, k, target,
-                    distance_method="cosine",
-                    random_state=seed
-                )
-                t_hcakc = time.perf_counter() - t0
+                    t0 = time.perf_counter()
+                    pred_hcakc = hcakc_specified(
+                        x_mat, k, target,
+                        distance_method="cosine",
+                        random_state=seed
+                    )
+                    t_hcakc = time.perf_counter() - t0
 
-                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "KM-MILP", y_true, res_milp["p"], x_mat, dist_mat, t_milp, target)
 
-                # SCK1 varía por semilla (inicialización aleatoria)
-                t0 = time.perf_counter()
-                rng = np.random.default_rng(seed)
-                init_c = x_mat[rng.choice(len(x_mat), size=k, replace=False)]
-                res_sck1 = sck1_iterativo(x_mat, k, init_c, target)
-                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "SCK1", y_true, res_sck1["assignments"], x_mat, dist_mat, time.perf_counter() - t0, target)
+                    # SCK1 varía por semilla (inicialización aleatoria)
+                    t0 = time.perf_counter()
+                    rng = np.random.default_rng(seed)
+                    init_c = x_mat[rng.choice(len(x_mat), size=k, replace=False)]
+                    res_sck1 = sck1_iterativo(x_mat, k, init_c, target)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "SCK1", y_true, res_sck1["assignments"], x_mat, dist_mat, time.perf_counter() - t0, target)
 
-                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "K-MedoidsSC", y_true, res_kmed["y_predict"], x_mat, dist_mat, t_kmed, target)
-                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "HCAKC", y_true, pred_hcakc, x_mat, dist_mat, t_hcakc, target)
-                registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "CSCLP", y_true, res_csclp["y_predict"], x_mat, dist_mat, t_csclp, target)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "K-MedoidsSC", y_true, res_kmed["y_predict"], x_mat, dist_mat, t_kmed, target)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "HCAKC", y_true, pred_hcakc, x_mat, dist_mat, t_hcakc, target)
+                    registrar_fila(resultados, nombre_escenario, seed, ds, "2_Base_Constrained", "CSCLP", y_true, res_csclp["y_predict"], x_mat, dist_mat, t_csclp, target)
 
                 # --- NIVEL 3: PROPUESTA GUIADA POR LLM (Prototipos de la semilla actual) ---
-                carpeta_proto_seed = vector_dir / "prototipos" / f"semilla_{seed}"
-                for llm_name in ["qwen", "gemma"]:
-                    proto_path = carpeta_proto_seed / f"prototipos_{llm_name}_{ds}.npy"
-                    if not proto_path.exists():
-                        print(f"  [!] No se encontró {proto_path}, saltando {llm_name}...")
-                        continue
+                for variante, directorio in ([('con_rol','prototipos'), ('sin_rol','prototipos_sin_rol')] if args.desde_cero else [('sin_rol','prototipos_sin_rol')]):
+                    carpeta_proto_seed = vector_dir / directorio / f"semilla_{seed}"
+                    for llm_name in ["qwen", "gemma"]:
+                        proto_path = carpeta_proto_seed / f"prototipos_{llm_name}_{ds}.npy"
+                        if not proto_path.exists():
+                            raise FileNotFoundError(proto_path)
 
-                    prototipos = np.load(proto_path)
+                        print(f"  [LLM] {llm_name} | {variante}", flush=True)
+                        prototipos = np.load(proto_path)
 
-                    # 3.1 LLM-Greedy-KM
-                    res_g = run_llm_greedy_km(x_mat, y_true, prototipos, target, dist_matrix=dist_mat)
-                    registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-Greedy-KM ({llm_name.upper()})", y_true, res_g["y_predict"], x_mat, dist_mat, res_g["Execution_Time"], target)
+                        # 3.1 LLM-Greedy-KM
+                        res_g = run_llm_greedy_km(x_mat, y_true, prototipos, target, dist_matrix=dist_mat)
+                        registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-Greedy-KM ({llm_name.upper()})", y_true, res_g["y_predict"], x_mat, dist_mat, res_g["Execution_Time"], target)
+                        resultados[-1]["Prompt"] = variante
+                        resultados[-1]["Origen"] = "v0.11"
 
-                    # 3.2 LLM-KM-MILP
-                    res_m = run_llm_km_milp(x_mat, y_true, prototipos, target, dist_matrix=dist_mat, time_limit=60.0)
-                    registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-KM-MILP ({llm_name.upper()})", y_true, res_m["y_predict"], x_mat, dist_mat, res_m["Execution_Time"], target)
+                        # 3.2 LLM-KM-MILP
+                        res_m = run_llm_km_milp(x_mat, y_true, prototipos, target, dist_matrix=dist_mat, time_limit=60.0)
+                        registrar_fila(resultados, nombre_escenario, seed, ds, "3_Propuesta_LLM", f"LLM-KM-MILP ({llm_name.upper()})", y_true, res_m["y_predict"], x_mat, dist_mat, res_m["Execution_Time"], target)
+                        resultados[-1]["Prompt"] = variante
+                        resultados[-1]["Origen"] = "v0.11"
 
     df_final = pd.DataFrame(resultados)
     out_csv = CARPETA_RESULTADOS / "metricas_consolidadas.csv"
-    assert len(df_final) == (50 if args.piloto else 750)
+    df_final['Prompt'] = df_final['Prompt'].fillna('no_aplica')
+    df_final['Origen'] = df_final['Origen'].fillna('v0.11')
+    assert len(df_final) == (70 if args.piloto else 1050)
+    assert not df_final.duplicated(['Dataset','Escenario','Semilla','Algoritmo','Prompt']).any()
+    assert df_final['Prompt'].value_counts().to_dict() == ({'no_aplica':30,'con_rol':20,'sin_rol':20} if args.piloto else {'no_aplica':450,'con_rol':300,'sin_rol':300})
     df_final.insert(0, "Embedder", args.embedder)
-    df_final.to_csv(out_csv, index=False)
+    temporal = out_csv.with_suffix(".tmp")
+    df_final.to_csv(temporal, index=False)
+    temporal.replace(out_csv)
 
     dt_global = time.perf_counter() - t_global_ini
     print(f"\n[★] EXPERIMENTOS FINALIZADOS EN {dt_global:.2f} s.")

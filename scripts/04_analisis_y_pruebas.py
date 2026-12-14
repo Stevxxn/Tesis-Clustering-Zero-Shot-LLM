@@ -33,6 +33,11 @@ CARPETA_RESULTADOS = ROOT_DIR / "resultados"
 SEMILLAS = [42, 123, 2024, 7, 99]
 SEMILLA_BASE_INSPECCION = SEMILLAS[0]
 EMBEDDER = "sbert"
+PROMPT = "con_rol"
+
+def directorio_proto():
+    return "prototipos" if PROMPT == "con_rol" else "prototipos_sin_rol"
+
 CARPETA_VECTORES = CARPETA_DATOS
 CARPETA_ENTRADA = CARPETA_RESULTADOS
 
@@ -48,13 +53,13 @@ def inspeccionar_matriz_costos(
     las restricciones de cardinalidad para una semilla de referencia.
     """
     print(f"\n============================================================")
-    print(f"1. AUDITORÍA DE MATRIZ DE COSTOS: {dataset_name} ({llm.upper()} | Semilla {semilla})")
+    print(f"1. AUDITORÍA DE MATRIZ DE COSTOS: {dataset_name} ({llm.upper()} | Semilla {semilla} | {PROMPT})")
     print(f"============================================================")
 
     x_mat = np.load(CARPETA_VECTORES / "embeddings" / f"embeddings_{dataset_name}.npy")
     y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
     prototipos = np.load(
-        CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.npy"
+        CARPETA_VECTORES / directorio_proto() / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.npy"
     )
 
     _, y_true_0 = np.unique(y_raw, return_inverse=True)
@@ -92,9 +97,11 @@ def inspeccionar_matriz_costos(
         index=[f"Doc_{i}" for i in range(5)],
     )
     df_muestra["Asignado_Restringido"] = asignacion_restringida[:5]
-    df_muestra.to_csv(CARPETA_RESULTADOS / f"auditoria_{dataset_name}_{llm}_s{semilla}.csv")
+    df_muestra.to_csv(CARPETA_RESULTADOS / f"auditoria_{dataset_name}_{llm}_{PROMPT}_s{semilla}.csv")
+    return_row = dict(Embedder=EMBEDDER, Dataset=dataset_name, LLM=llm, Prompt=PROMPT, Semilla=semilla, Costo_ideal=costo_ideal, Costo_restringido=costo_restringido, Incremento_pct=incremento_pct)
     print("\n[*] Muestra de las primeras 5 filas de C^(0):")
     print(df_muestra.round(4))
+    return return_row
 
 
 def preparar_inferencia():
@@ -127,12 +134,12 @@ def probar_documentos_nuevos(
     contra los prototipos descubiertos por el LLM.
     """
     print(f"\n============================================================")
-    print(f"2. PRUEBA DE INFERENCIA ZERO-SHOT ({dataset_name} - {llm.upper()} | Semilla {semilla})")
+    print(f"2. PRUEBA DE INFERENCIA ZERO-SHOT ({dataset_name} - {llm.upper()} | Semilla {semilla} | {PROMPT})")
     print(f"============================================================")
 
-    carpeta_proto = CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}"
+    carpeta_proto = CARPETA_VECTORES / directorio_proto() / f"semilla_{semilla}"
     proto_npy = carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy"
-    proto_json = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
+    proto_json = CARPETA_DATOS / directorio_proto() / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
 
     if not proto_json.exists():
         raise FileNotFoundError(proto_json)
@@ -151,7 +158,7 @@ def probar_documentos_nuevos(
         ganador = int(np.argmin(fila_costos))
         print(f"\nTexto: '{texto}'")
         print(f"  -> Categoría descubierta: [{nombres_temas[ganador]}] (Costo coseno: {fila_costos[ganador]:.4f})")
-        filas.append(dict(Embedder=EMBEDDER, Dataset=dataset_name, LLM=llm, Semilla=semilla, Texto=texto, Cluster_Prototipo=ganador+1, Tema=nombres_temas[ganador], Costo_coseno=float(fila_costos[ganador])))
+        filas.append(dict(Embedder=EMBEDDER, Dataset=dataset_name, LLM=llm, Prompt=PROMPT, Semilla=semilla, Texto=texto, Cluster_Prototipo=ganador+1, Tema=nombres_temas[ganador], Costo_coseno=float(fila_costos[ganador])))
     return filas
 
 
@@ -187,7 +194,7 @@ def _graficar_subconjunto_ari(
     x = np.arange(len(datasets_lista))
     ancho = 0.8 / len(metodos)
 
-    fig, ax = plt.subplots(figsize=(11 if len(datasets_lista) > 1 else 8.8, 5), dpi=300)
+    fig, ax = plt.subplots(figsize=(14 if len(datasets_lista) > 1 else 12, 5), dpi=300)
 
     for i, (metodo, color) in enumerate(zip(metodos, colores)):
         if metodo not in pivote_mean.columns:
@@ -218,7 +225,7 @@ def _graficar_subconjunto_ari(
                         textcoords="offset points",
                         ha="center",
                         va="bottom",
-                        fontsize=7.5,
+                        fontsize=6,
                         fontweight="bold",
                     )
 
@@ -330,16 +337,38 @@ def generar_resumen_y_grafica():
     print(f"============================================================")
 
     df = pd.read_csv(csv_path)
-    keys = ["Dataset", "Escenario", "Algoritmo", "Semilla"]
-    if len(df) != 750 or df.duplicated(keys).any() or set(df["Embedder"]) != {EMBEDDER}:
+    keys = ["Dataset", "Escenario", "Algoritmo", "Prompt", "Semilla"]
+    if len(df) != 1050 or df.duplicated(keys).any() or set(df["Embedder"]) != {EMBEDDER}:
         raise ValueError("CSV definitivo inválido o embedder incorrecto")
-    if not df.groupby(keys[:3])["Semilla"].apply(lambda x: set(x)=={42,123,2024,7,99}).all():
+    if not df.groupby(keys[:4])["Semilla"].apply(lambda x: set(x)=={42,123,2024,7,99}).all():
         raise ValueError("Semillas incompletas")
-    if not np.isfinite(df[["ARI","AMI","NMI","Silhouette","Tiempo_s"]].to_numpy()).all():
+    if not np.isfinite(df[["ARI","AMI","Silhouette","Tiempo_s"]].to_numpy()).all():
         raise ValueError("Métricas no finitas")
+    if df.Prompt.value_counts().to_dict() != {'no_aplica':450,'con_rol':300,'sin_rol':300}:
+        raise ValueError('Variantes incompletas')
+    if not df.groupby(['Dataset','Escenario','Semilla']).size().eq(14).all():
+        raise ValueError('Configuraciones incompletas')
     exportar_estadisticas(df)
+    llm_df = df[df.Prompt != 'no_aplica']
+    metricas = ['ARI','AMI','Silhouette']
+    llm_df.groupby(['Dataset','Escenario','Algoritmo','Prompt'])[metricas].agg(['mean','std']).to_csv(CARPETA_RESULTADOS / 'comparativa_prompts.csv')
+    pares = llm_df.pivot(index=['Dataset','Escenario','Algoritmo','Semilla'], columns='Prompt', values=metricas)
+    delta = pares.xs('con_rol',axis=1,level=1) - pares.xs('sin_rol',axis=1,level=1)
+    delta = delta.rename(columns={m: f'{m}_con_menos_sin' for m in metricas})
+    delta.to_csv(CARPETA_RESULTADOS / 'diferencias_pareadas_prompts.csv')
+    df.groupby(['Algoritmo','Prompt'])['Tiempo_s'].agg(['mean','std','count']).to_csv(CARPETA_RESULTADOS / 'tiempos_clustering.csv')
+    for metrica in metricas:
+        tabla = llm_df.groupby(['Algoritmo','Prompt'])[metrica].mean().unstack()
+        ax = tabla.plot.bar(figsize=(10,5), rot=15)
+        ax.set_ylabel(metrica)
+        ax.set_title(f'{EMBEDDER}: comparación de prompts ({metrica})')
+        ax.figure.tight_layout()
+        ax.figure.savefig(CARPETA_RESULTADOS / f'comparativa_prompts_{metrica}.png', dpi=300)
+        plt.close(ax.figure)
+    df = df.copy()
+    df['Algoritmo'] = df['Algoritmo'] + df.Prompt.map({'no_aplica':'','con_rol':' [con rol]','sin_rol':' [sin rol]'})
 
-    metricas_cols = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
+    metricas_cols = ["ARI", "AMI", "Silhouette"]
 
     # Tabla numérica agrupada por Escenario, Nivel y Algoritmo
     resumen_mean = (
@@ -380,6 +409,8 @@ def generar_resumen_y_grafica():
     ]
     colores_clave = ["#7f7f7f", "#bcbd22", "#e377c2", "#1f77b4", "#ff7f0e", "#2ca02c", "#17becf", "#d62728", "#9467bd", "#8c564b"]
 
+    metodos_clave = [m + sufijo for m in metodos_clave for sufijo in ([" [con rol]", " [sin rol]"] if m.startswith("LLM-") else [""])]
+    colores_clave = list(plt.get_cmap("tab20").colors[:14])
     print("")
     # Gráficas detalladas por cada escenario (A, B, C)
     for escenario in df["Escenario"].unique():
@@ -434,15 +465,15 @@ def exportar_asignacion_documentos(
     ingresó cada documento (Doc_1 -> Clúster X).
     """
     print(f"\n============================================================")
-    print(f"4. DETALLE DE ASIGNACIÓN POR DOCUMENTO: {dataset_name} ({llm.upper()} - {metodo.upper()} | Semilla {semilla})")
+    print(f"4. DETALLE DE ASIGNACIÓN POR DOCUMENTO: {dataset_name} ({llm.upper()} - {metodo.upper()} | Semilla {semilla} | {PROMPT})")
     print(f"============================================================")
 
-    carpeta_proto = CARPETA_VECTORES / "prototipos" / f"semilla_{semilla}"
+    carpeta_proto = CARPETA_VECTORES / directorio_proto() / f"semilla_{semilla}"
     x_mat = np.load(CARPETA_VECTORES / "embeddings" / f"embeddings_{dataset_name}.npy")
     y_raw = np.load(CARPETA_DATOS / "labels" / f"labels_{dataset_name}.npy")
     prototipos = np.load(carpeta_proto / f"prototipos_{llm}_{dataset_name}.npy")
 
-    proto_json = CARPETA_DATOS / "prototipos" / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
+    proto_json = CARPETA_DATOS / directorio_proto() / f"semilla_{semilla}" / f"prototipos_{llm}_{dataset_name}.json"
     nombres_temas = {}
     if proto_json.exists():
         with open(proto_json, "r", encoding="utf-8") as f:
@@ -466,6 +497,7 @@ def exportar_asignacion_documentos(
     filas = []
     for i, cluster_id in enumerate(asignaciones):
         filas.append({
+            "Prompt": PROMPT,
             "Documento": f"Doc_{i + 1}",
             "Indice_0": i,
             "Cluster_Asignado": int(cluster_id),
@@ -479,18 +511,18 @@ def exportar_asignacion_documentos(
     for _, row in df_asignaciones.head(mostrar_primeros).iterrows():
         print(f"  {row['Documento']:<8} -> Clúster {row['Cluster_Asignado']} ({row['Nombre_Tema_LLM']})")
 
-    out_csv = CARPETA_RESULTADOS / f"asignaciones_{dataset_name}_{llm}_{metodo}_s{semilla}.csv"
+    out_csv = CARPETA_RESULTADOS / f"asignaciones_{dataset_name}_{llm}_{metodo}_{PROMPT}_s{semilla}.csv"
     df_asignaciones.to_csv(out_csv, index=False, encoding="utf-8-sig")
     print(f"\n[★] Listado completo de los {len(df_asignaciones)} documentos guardado en:\n    {out_csv}")
 
 
 def exportar_estadisticas(df):
-    metricas = ["ARI", "AMI", "NMI", "Silhouette", "Tiempo_s"]
-    grupos = ["Dataset", "Escenario", "Algoritmo"]
+    metricas = ["ARI", "AMI", "Silhouette"]
+    grupos = ["Dataset", "Escenario", "Algoritmo", "Prompt"]
     resumen = df.groupby(grupos)[metricas].agg(["mean", "std"])
     resumen.columns = [f"{m}_{e}" for m,e in resumen.columns]
     resumen.to_csv(CARPETA_RESULTADOS / "resumen_estadistico.csv", encoding="utf-8-sig")
-    df.groupby("Algoritmo")[metricas].mean().to_csv(CARPETA_RESULTADOS / "tabla_global.csv")
+    df.groupby(["Algoritmo","Prompt"])[metricas].mean().to_csv(CARPETA_RESULTADOS / "tabla_global.csv")
     objetivo = df.Cardinalidad_Objetivo.map(ast.literal_eval)
     obtenido = df.Cardinalidad_Obtenida.map(ast.literal_eval)
     for a,b,n,k in zip(objetivo, obtenido, df.N, df.K):
@@ -500,20 +532,21 @@ def exportar_estadisticas(df):
     control["Exacto_orden"] = [a==b for a,b in zip(objetivo,obtenido)]
     control["Exacto_sin_orden"] = [sorted(a)==sorted(b) for a,b in zip(objetivo,obtenido)]
     control.to_csv(CARPETA_RESULTADOS / "cardinalidad_detalle.csv", index=False)
-    control.groupby(["Escenario","Algoritmo"])[["Exacto_orden","Exacto_sin_orden"]].agg(["sum","count","mean"]).to_csv(CARPETA_RESULTADOS / "cumplimiento_cardinalidad.csv")
+    control.groupby(["Escenario","Algoritmo","Prompt"])[["Exacto_orden","Exacto_sin_orden"]].agg(["sum","count","mean"]).to_csv(CARPETA_RESULTADOS / "cumplimiento_cardinalidad.csv")
 
 
 def main():
-    global EMBEDDER, CARPETA_VECTORES, CARPETA_RESULTADOS, CARPETA_ENTRADA
+    global EMBEDDER, CARPETA_VECTORES, CARPETA_RESULTADOS, CARPETA_ENTRADA, PROMPT
     parser = argparse.ArgumentParser(description="Análisis individual por embedder")
     parser.add_argument("--embedder", choices=["sbert","e5_base","bge_large","todos"], default="todos")
     parser.add_argument("--modo", choices=["estadisticas","auditoria","inferencia","asignaciones","todo"], default="estadisticas")
     parser.add_argument("--llm", choices=["qwen","gemma","todos"], default="todos")
+    parser.add_argument("--prompt", choices=["con_rol","sin_rol","todos"], default="todos", help="Filtro para pruebas complementarias; estadísticas siempre completas")
     args = parser.parse_args()
     modelos = ["sbert","e5_base","bge_large"] if args.embedder == "todos" else [args.embedder]
     for EMBEDDER in modelos:
         CARPETA_VECTORES = CARPETA_DATOS if EMBEDDER == "sbert" else CARPETA_DATOS / "embedders" / EMBEDDER
-        CARPETA_ENTRADA = ROOT_DIR / "resultados" / EMBEDDER
+        CARPETA_ENTRADA = ROOT_DIR / "resultados" / "v0.11" / EMBEDDER
         CARPETA_RESULTADOS = CARPETA_ENTRADA / "analisis"
         CARPETA_RESULTADOS.mkdir(parents=True, exist_ok=True)
         print(f"\n=== {EMBEDDER} | {args.modo} ===")
@@ -523,20 +556,24 @@ def main():
         datos_inferencia = preparar_inferencia() if args.modo in ("inferencia", "todo") else None
         filas_inferencia = []
         llms = ["qwen", "gemma"] if args.llm == "todos" else [args.llm]
-        for llm in llms:
-            for semilla in SEMILLAS:
-                if args.modo in ("auditoria","todo"):
-                    inspeccionar_matriz_costos(llm=llm, semilla=semilla)
-                if args.modo in ("inferencia","todo"):
-                    filas_inferencia.extend(probar_documentos_nuevos(llm=llm, semilla=semilla, datos_inferencia=datos_inferencia))
-                if args.modo in ("asignaciones","todo"):
-                    for metodo in ("milp","greedy"):
-                        exportar_asignacion_documentos(llm=llm, metodo=metodo, semilla=semilla)
+        filas_auditoria = []
+        for PROMPT in (["con_rol","sin_rol"] if args.prompt == "todos" else [args.prompt]):
+            for llm in llms:
+                for semilla in SEMILLAS:
+                    if args.modo in ("auditoria","todo"):
+                        filas_auditoria.append(inspeccionar_matriz_costos(llm=llm, semilla=semilla))
+                    if args.modo in ("inferencia","todo"):
+                        filas_inferencia.extend(probar_documentos_nuevos(llm=llm, semilla=semilla, datos_inferencia=datos_inferencia))
+                    if args.modo in ("asignaciones","todo"):
+                        for metodo in ("milp","greedy"):
+                            exportar_asignacion_documentos(llm=llm, metodo=metodo, semilla=semilla)
 
+        if filas_auditoria:
+            pd.DataFrame(filas_auditoria).to_csv(CARPETA_RESULTADOS / f"resumen_auditoria_{args.llm}_{args.prompt}.csv", index=False)
         if filas_inferencia:
-            pd.DataFrame(filas_inferencia).to_csv(CARPETA_RESULTADOS / f"inferencias_{args.llm}.csv", index=False, encoding="utf-8-sig")
+            pd.DataFrame(filas_inferencia).to_csv(CARPETA_RESULTADOS / f"inferencias_{args.llm}_{args.prompt}.csv", index=False, encoding="utf-8-sig")
         with (CARPETA_RESULTADOS / "tiempos_ejecucion.txt").open("a", encoding="utf-8") as f:
-            f.write(f"{datetime.now().isoformat(timespec='seconds')} | {EMBEDDER} | {args.modo} | {args.llm} | OK | {time.perf_counter()-inicio_embedder:.6f} s\n")
+            f.write(f"{datetime.now().isoformat(timespec='seconds')} | {EMBEDDER} | {args.modo} | {args.llm} | {args.prompt} | OK | {time.perf_counter()-inicio_embedder:.6f} s\n")
 
 
 if __name__ == "__main__":
@@ -547,7 +584,7 @@ if __name__ == "__main__":
         estado = "OK"
     finally:
         elapsed = time.perf_counter() - inicio
-        ruta = ROOT_DIR / "resultados" / "tiempos_modulo04.txt"
+        ruta = ROOT_DIR / "resultados" / "v0.11" / "tiempos_modulo04.txt"
         ruta.parent.mkdir(parents=True, exist_ok=True)
         with ruta.open("a", encoding="utf-8") as f:
             f.write(f"{datetime.now().isoformat(timespec='seconds')} | {' '.join(sys.argv[1:])} | {estado} | TOTAL: {elapsed:.6f} s\n")

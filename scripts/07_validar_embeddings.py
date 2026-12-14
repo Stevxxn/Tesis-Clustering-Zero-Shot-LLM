@@ -65,7 +65,7 @@ for modelo, dimension in MODELOS.items():
         carpeta = ROOT / "embedders" / modelo
 
     documentos = 0
-    prototipos = 0
+    prototipos = {"con_rol": 0, "sin_rol": 0}
 
     for ds in DATASETS:
 
@@ -91,30 +91,32 @@ for modelo, dimension in MODELOS.items():
 
         documentos += 1
 
-        for semilla in SEMILLAS:
-            for llm in ["qwen", "gemma"]:
+        for variante, directorio in [("con_rol", "prototipos"), ("sin_rol", "prototipos_sin_rol")]:
+            for semilla in SEMILLAS:
+                for llm in ["qwen", "gemma"]:
 
-                nombre = f"prototipos_{llm}_{ds}"
+                    nombre = f"prototipos_{llm}_{ds}"
 
-                relativa = (
-                    Path("prototipos") / f"semilla_{semilla}"
-                )
+                    relativa = (
+                        Path(directorio) / f"semilla_{semilla}"
+                    )
 
-                with open(
-                    ROOT / relativa / f"{nombre}.json",
-                    encoding="utf-8"
-                ) as f:
-                    descripciones = json.load(f)
+                    with open(
+                        ROOT / relativa / f"{nombre}.json",
+                        encoding="utf-8"
+                    ) as f:
+                        descripciones = json.load(f)
 
-                assert len(descripciones) == k
+                    assert len(descripciones) == k
 
-                validar_matriz(
-                    carpeta / relativa / f"{nombre}.npy",
-                    k,
-                    dimension
-                )
+                    validar_matriz(
+                        carpeta / relativa / f"{nombre}.npy",
+                        k,
+                        dimension
+                    )
 
-                prototipos += 1
+                    prototipos[variante] += 1
+
 
         print(
             f"[OK] {ds:<30} "
@@ -122,13 +124,15 @@ for modelo, dimension in MODELOS.items():
             f"Dimension={dimension}"
         )
 
-    total += documentos + prototipos
+    total += documentos + sum(prototipos.values())
 
     print(f"\nMatrices de documentos: {documentos}")
-    print(f"Matrices de prototipos: {prototipos}")
-    print(f"Total validado: {documentos + prototipos}")
+    print(f"Matrices de prototipos con rol: {prototipos['con_rol']}")
+    print(f"Matrices de prototipos sin rol: {prototipos['sin_rol']}")
+    print(f"Total validado: {documentos + sum(prototipos.values())}")
 
 print("\n" + "=" * 65)
+assert total == 630, f"Total inesperado: {total}"
 print("VALIDACION COMPLETADA CORRECTAMENTE")
 print(f"Total de matrices validadas: {total}")
 print(f"Tiempo total: {time.perf_counter() - inicio:.4f} s")
