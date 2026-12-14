@@ -44,10 +44,10 @@ Normalización L2; prefijo `query: ` para documentos y prototipos E5. Los textos
 
 | Dataset | K | N por variante | Cuotas desbalanceadas |
 |---|---:|---:|---|
-| AG News | 4 | 2000 | 800,600,400,200 |
-| Emotion | 6 | 3000 | 850,700,550,400,300,200 |
 | Multiclass Sentiment | 3 | 1500 | 800,500,200 |
+| AG News | 4 | 2000 | 800,600,400,200 |
 | SST-5 | 5 | 2500 | 800,650,500,350,200 |
+| Emotion | 6 | 3000 | 850,700,550,400,300,200 |
 | Yahoo Answers | 10 | 5000 | 800,700,650,600,550,450,400,350,300,200 |
 
 Cada familia tiene una variante balanceada (500 por clase) y otra desbalanceada. Escenario A: corpus balanceado y cuotas uniformes; B: corpus balanceado y cuotas diferentes; C: corpus desbalanceado y cuotas uniformes. Semillas experimentales: `42, 123, 2024, 7, 99`. Muestreo del corpus: semilla 42.
