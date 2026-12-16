@@ -178,7 +178,6 @@ Las 14 pruebas automatizadas verifican prompts, JSON, patrones de relleno, reint
 | v0.8 | KM-MILP y HCAKC con cinco semillas |
 | v0.9 | Tres embedders, pilotos, tiempos y validación |
 | v0.10 | Análisis estadístico, inferencia optimizada y orquestador |
-
 | v0.11 | Comparación de prompts, tres métricas, recuperación y pruebas automatizadas |
 
 <div align="center"><img src="https://capsule-render.vercel.app/api?type=waving&color=0:0D9488,50:1E3A8A,100:0F172A&height=100&section=footer" width="100%" alt="Footer"/></div>
